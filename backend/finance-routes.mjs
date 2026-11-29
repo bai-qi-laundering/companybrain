@@ -9,6 +9,10 @@ import {
   buildPnl, pnlCsv, validateManualEntry, DOC_TYPES, EXPENSE_CATEGORIES, INCOME_CATEGORIES, AUTO_CONFIDENCE,
   normalizeDate, normalizeMonth, cleanInvoiceNumber, ALL_CATEGORIES,
 } from './finance.mjs';
+import {
+  PAY_TERMS, PAY_METHODS, syncSchedules, replaceSchedules, addPayment, deletePayment, paymentRows,
+  schedulesForDocs, payLabel, paymentRecordText, orgPayMap, getRemit, saveRemit, savePayTermsOnly, publicRemit,
+} from './finance-pay.mjs';
 import {orgDirectoryKind} from './directory-docs.mjs';
 import {fetchStatementMonth, FIRESTORE_PROJECT} from './finance-revenue.mjs';
 import {serviceAccountStatus} from './google-sa.mjs';
@@ -66,6 +70,30 @@ export function editedFields(body, current, organizations, companies = []) {
     f.category = body.category || null;
   }
   if (body.description !== undefined) f.description = String(body.description || '').slice(0, 300);
+  if (body.note !== undefined) f.note = String(body.note || '').slice(0, 500);
+  if (body.payTerms !== undefined) {
+    if (body.payTerms && !PAY_TERMS.includes(body.payTerms)) throw new AppError(400, '付款條件請選當月、月結或分期');
+    f.payTerms = body.payTerms || null;
+  }
+  if (body.payInstallments !== undefined) {
+    if (body.payInstallments === null || body.payInstallments === '') f.payInstallments = null;
+    else {
+      const n = Number(body.payInstallments);
+      if (!Number.isInteger(n) || n < 2 || n > 36) throw new AppError(400, '分期期數請填 2～36');
+      f.payInstallments = n;
+    }
+  }
+  if (body.payFirstMonth !== undefined) {
+    f.payFirstMonth = body.payFirstMonth ? normalizeMonth(body.payFirstMonth) : null;
+    if (body.payFirstMonth && !f.payFirstMonth) throw new AppError(400, '首期月份格式不正確');
+  }
+  if (body.payAmounts !== undefined) {
+    if (!Array.isArray(body.payAmounts)) throw new AppError(400, '各期金額格式不正確');
+    f.payAmounts = body.payAmounts.map((x) => {
+      if (!Number.isFinite(Number(x))) throw new AppError(400, '各期金額格式不正確');
+      return Math.round(Number(x) * 100) / 100;
+    });
+  }
   if (body.company !== undefined) {
     if (body.company && !companies.some((c) => c.name === body.company)) throw new AppError(400, '公司不在集團公司清單');
     f.company = body.company || null;
@@ -78,7 +106,25 @@ export function editedFields(body, current, organizations, companies = []) {
     if (!f.month) throw new AppError(400, '要計入損益請填月份');
     if (!f.category) throw new AppError(400, '要計入損益請選科目');
   }
+  if (f.payTerms !== '分期') { f.payInstallments = null; f.payAmounts = null; }
   return f;
+}
+
+function numOrNull(v) { return v === null || v === undefined ? null : Number(v); }
+
+export function publicEntry(r, schedules = []) {
+  const f = r.doc_fields || {};
+  const payments = schedules.flatMap((s) => s.payments || []);
+  return {
+    id: r.id, month: r.month, kind: r.kind, category: r.category, counterparty: r.counterparty, description: r.description,
+    net: numOrNull(r.net), tax: numOrNull(r.tax), total: Number(r.total), source: r.source, docId: r.doc_id, docName: r.original_name || null, docType: r.doc_type || f.docType || null,
+    orgId: r.org_id || f.orgId || null,
+    company: f.company || '', date: f.date || '', invoiceNumber: f.invoiceNumber || '', note: f.note || '',
+    payTerms: f.payTerms || null, payLabel: payLabel(schedules), payMonth: schedules[0]?.payMonth || null,
+    payPending: schedules.some((s) => !s.confirmed),
+    payRecord: paymentRecordText(payments, f.payRecordText || ''),
+    hasFile: Boolean(r.stored_path),
+  };
 }
 
 export async function handleFinance(req, res, {store, session, method, path: p, config, classify, fetchRevenue = fetchStatementMonth, parseExcel = parsePnlWorkbook}) {
@@ -91,6 +137,7 @@ export async function handleFinance(req, res, {store, session, method, path: p, 
     const state = await store.read();
     return send(req, res, 200, {
       docTypes: DOC_TYPES, expenseCategories: EXPENSE_CATEGORIES, incomeCategories: INCOME_CATEGORIES, autoConfidence: AUTO_CONFIDENCE,
+      payTerms: PAY_TERMS, payMethods: PAY_METHODS,
       organizations: (state.organizations || []).filter((o) => o.kind !== '內部').map((o) => ({id: o.id, name: o.name, kind: o.kind, folder: orgDirectoryKind(o)})),
       counts: await fin.counts(),
       companies: await fin.companies(),
@@ -105,7 +152,7 @@ export async function handleFinance(req, res, {store, session, method, path: p, 
     return send(req, res, 200, {documents: rows.map(publicDoc), counts: await fin.counts()}), true;
   }
 
-  const m = p.match(/^\/api\/finance\/documents\/([0-9a-f-]{36})(?:\/(file|confirm|ignore|reopen|retry))?$/);
+  const m = p.match(/^\/api\/finance\/documents\/([0-9a-f-]{36})(?:\/(file|confirm|ignore|reopen|retry|voucher|schedules))?$/);
   if (m) {
     const doc = await fin.get(m[1]);
     const action = m[2] || '';
@@ -130,7 +177,9 @@ export async function handleFinance(req, res, {store, session, method, path: p, 
       await fin.update(doc.id, {status: 'filed', fields, stored_path: storedPath, questions: [], filed_at: new Date().toISOString(), error: null});
       await fin.replaceEntry(doc, fields, actor);
       await fin.learn(fields);
-      return send(req, res, 200, {document: publicDoc(await fin.get(doc.id)), counts: await fin.counts()}), true;
+      const schedules = await syncSchedules(fin.pool, doc.id, fields);
+      if (body.savePayDefault && fields.orgId && fields.payTerms) await savePayTermsOnly(fin.pool, fields.orgId, fields.payTerms, fields.payInstallments, actor);
+      return send(req, res, 200, {document: publicDoc(await fin.get(doc.id)), schedules, counts: await fin.counts()}), true;
     }
     if (action === 'ignore' && method === 'POST') {
       if (doc.status === 'filed') throw new AppError(409, '已歸檔的文件請先「重新確認」');
@@ -144,6 +193,35 @@ export async function handleFinance(req, res, {store, session, method, path: p, 
       await fin.update(doc.id, {status: 'needs_review', filed_at: null});
       return send(req, res, 200, {document: publicDoc(await fin.get(doc.id)), counts: await fin.counts()}), true;
     }
+    if (action === 'voucher' && method === 'PATCH') {
+      const body = await readJson(req);
+      const fields = {...(doc.fields || {})};
+      if (body.company !== undefined) {
+        const company = String(body.company || '').trim().slice(0, 40);
+        const companies = await fin.companies();
+        if (company && !companies.some((c) => c.name === company)) throw new AppError(400, '公司不在集團公司清單');
+        fields.company = company || null;
+      }
+      if (body.date !== undefined) {
+        fields.date = body.date ? normalizeDate(body.date) : null;
+        if (body.date && !fields.date) throw new AppError(400, '憑證日期格式不正確');
+      }
+      if (body.invoiceNumber !== undefined) fields.invoiceNumber = cleanInvoiceNumber(body.invoiceNumber);
+      if (body.note !== undefined) fields.note = String(body.note || '').slice(0, 500);
+      await fin.update(doc.id, {fields});
+      return send(req, res, 200, {document: publicDoc(await fin.get(doc.id))}), true;
+    }
+    if (action === 'schedules' && method === 'GET') {
+      const map = await schedulesForDocs(fin.pool, [doc.id]);
+      return send(req, res, 200, {schedules: map.get(doc.id) || [], total: doc.fields?.total ?? null}), true;
+    }
+    if (action === 'schedules' && method === 'PUT') {
+      const body = await readJson(req);
+      const schedules = await replaceSchedules(fin.pool, doc.id, doc.fields || {}, body.lines || []);
+      const fields = {...(doc.fields || {}), payTerms: schedules.length > 1 ? '分期' : (doc.fields?.payTerms || '當月'), payInstallments: schedules.length > 1 ? schedules.length : null, payConfirmed: true, payMonthRaw: null};
+      await fin.update(doc.id, {fields});
+      return send(req, res, 200, {schedules}), true;
+    }
     if (action === 'retry' && method === 'POST') {
       if (doc.status !== 'error' && doc.status !== 'needs_review') throw new AppError(409, '只有待確認或辨識失敗的文件可以重新辨識');
       const abs = safeJoinRoot(financeRoot(), doc.stored_path);
@@ -155,7 +233,8 @@ export async function handleFinance(req, res, {store, session, method, path: p, 
 
   if (p === '/api/finance/entries' && method === 'GET') {
     const rows = await fin.entries({month: normalizeMonth(url.searchParams.get('month') || '') || undefined, year: /^\d{4}$/.test(url.searchParams.get('year') || '') ? url.searchParams.get('year') : undefined});
-    return send(req, res, 200, {entries: rows.map((r) => ({id: r.id, month: r.month, kind: r.kind, category: r.category, counterparty: r.counterparty, description: r.description, net: r.net === null ? null : Number(r.net), tax: r.tax === null ? null : Number(r.tax), total: Number(r.total), source: r.source, docId: r.doc_id, docName: r.original_name || null, docType: r.doc_type || null}))}), true;
+    const scheds = await schedulesForDocs(fin.pool, [...new Set(rows.map((r) => r.doc_id).filter(Boolean))]);
+    return send(req, res, 200, {entries: rows.map((r) => publicEntry(r, scheds.get(r.doc_id) || []))}), true;
   }
   if (p === '/api/finance/entries' && method === 'POST') {
     const entry = validateManualEntry(await readJson(req));
@@ -190,6 +269,37 @@ export async function handleFinance(req, res, {store, session, method, path: p, 
     return send(req, res, 200, {companies: await fin.saveCompanies(body.companies, actor)}), true;
   }
   // 匯入原本的「月份_自動損益表.xlsx」：只讀 NAS 上的原檔；dryRun 只回預覽，不寫入。
+  if (p === '/api/finance/payments' && method === 'GET') {
+    const month = normalizeMonth(url.searchParams.get('month') || '');
+    if (!month) throw new AppError(400, '請指定付款月份（YYYY-MM）');
+    return send(req, res, 200, {month, rows: await paymentRows(fin.pool, month)}), true;
+  }
+  if (p === '/api/finance/payments' && method === 'POST') {
+    const body = await readJson(req);
+    const result = await addPayment(fin.pool, body, actor);
+    return send(req, res, 200, result), true;
+  }
+  const pm = p.match(/^\/api\/finance\/payments\/([0-9a-f-]{36})$/);
+  if (pm && method === 'DELETE') {
+    await deletePayment(fin.pool, pm[1]);
+    return send(req, res, 200, {ok: true}), true;
+  }
+  const om = p.match(/^\/api\/finance\/orgs\/([^/]+)\/remit$/);
+  if (om && method === 'GET') {
+    const orgId = decodeURIComponent(om[1]);
+    const state = await store.read();
+    if (!(state.organizations || []).some((o) => o.id === orgId)) throw new AppError(404, '找不到這個廠商');
+    const row = await getRemit(fin.pool, orgId);
+    return send(req, res, 200, publicRemit(row, {reveal: url.searchParams.get('reveal') === '1'})), true;
+  }
+  if (om && method === 'PUT') {
+    const orgId = decodeURIComponent(om[1]);
+    const state = await store.read();
+    if (!(state.organizations || []).some((o) => o.id === orgId)) throw new AppError(404, '找不到這個廠商');
+    const saved = await saveRemit(fin.pool, orgId, await readJson(req), actor);
+    return send(req, res, 200, publicRemit(saved)), true;
+  }
+
   if (p === '/api/finance/import-excel' && method === 'POST') {
     const body = await readJson(req);
     const rel = String(body.path || DEFAULT_EXCEL_PATH).trim().replace(/^\/+/, '');
@@ -237,17 +347,19 @@ export async function processDocument({store, fin, id, absPath, organizations, c
     return fin.get(id);
   }
   const rules = await fin.rules();
-  let review = reviewFields(raw, {organizations, rules, companies});
+  const payProfiles = await orgPayMap(fin.pool);
+  let review = reviewFields(raw, {organizations, rules, companies, payProfiles});
   const duplicates = {
     invoice: await fin.duplicateInvoice(review.fields.invoiceNumber, id),
     overlap: await fin.overlap(review.fields, id),
   };
-  if (duplicates.invoice || duplicates.overlap) review = reviewFields(raw, {organizations, rules, duplicates, companies});
+  if (duplicates.invoice || duplicates.overlap) review = reviewFields(raw, {organizations, rules, duplicates, companies, payProfiles});
   if (allowAuto && !review.needsReview) {
     try {
       const storedPath = await fileDocument({store, doc, fields: review.fields, organizations});
       await fin.update(id, {status: 'filed', ai: raw, fields: review.fields, questions: [], confidence: review.confidence, stored_path: storedPath, filed_at: new Date().toISOString(), error: null});
       await fin.replaceEntry(doc, review.fields, actor);
+      await syncSchedules(fin.pool, id, review.fields);
       return fin.get(id);
     } catch (e) {
       review.questions.push('自動歸檔失敗：' + (e?.status ? e.message : '無法搬移檔案'));

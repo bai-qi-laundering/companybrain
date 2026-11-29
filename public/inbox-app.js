@@ -139,7 +139,20 @@
     if (pending.length) openReview(root, pending[0].id);
   }
 
+  function splitEven(total, n) {
+    const cents = Math.round(Number(total) * 100);
+    const count = Number(n);
+    if (!Number.isFinite(cents) || count < 2) return [];
+    const base = Math.floor(cents / count);
+    const rem = cents - base * count;
+    return Array.from({length: count}, (_, i) => (base + (i === count - 1 ? rem : 0)) / 100);
+  }
+  function payableType(t) { return t === '進項發票' || t === '收據'; }
   function financeForm(f) {
+    const terms = f.payTerms || '月結';
+    const pay = payableType(f.docType) ? `<label>付款條件<select name="payTerms">${['當月', '月結', '分期'].map((t) => `<option${t === terms ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="wide" style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" name="savePayDefault" style="width:auto;margin:0" checked> 記成這家廠商的預設付款條件</label>
+      <div class="wide" id="ib-inst"></div>` : '';
     return `<label>屬於集團哪家公司<select name="company">${companyOptions(f.company)}</select></label>
       <label>對象（名錄）<select name="orgId">${orgOptions(f.orgId)}</select></label>
       <label>文件上的對方名稱<input name="counterpartyName" value="${esc(f.counterpartyName || '')}"></label>
@@ -150,8 +163,30 @@
       <label>稅額<input type="number" step="0.01" name="tax" value="${esc(f.tax ?? '')}"></label>
       <label>含稅總額<input type="number" step="0.01" name="total" value="${esc(f.total ?? '')}"></label>
       <label>損益表科目<select name="category">${catOptions(f.category)}</select></label>
-      <label class="wide">摘要<input name="description" value="${esc(f.description || '')}"></label>
-      <label class="wide" style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" name="countInPnl" style="width:auto;margin:0"${f.countInPnl ? ' checked' : ''}> 計入損益表</label>`;
+      <label class="wide">期間／備註<input name="description" value="${esc(f.description || '')}"></label>
+      <label class="wide">備註（付款明細同一欄）<input name="note" value="${esc(f.note || '')}"></label>
+      ${pay}
+      <label class="wide" style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" name="countInPnl" style="width:auto;margin:0"${f.countInPnl ? ' checked' : ''}> 計入損益表（分期也整張算在這個月份）</label>`;
+  }
+  function drawInstallments(form, preset) {
+    const box = $('#ib-inst', form);
+    if (!box || !form.elements.payTerms) return;
+    if (form.elements.payTerms.value !== '分期') { box.innerHTML = '<p class="fin-muted">當月＝憑證月月底；月結＝憑證月加兩個月的 2 號，假日不順延。</p>'; return; }
+    const n = preset?.n || Number(form.elements.payInstallments?.value) || 2;
+    const first = preset?.first || form.elements.payFirstMonth?.value || form.elements.month.value || '';
+    const amounts = preset?.amounts || splitEven(form.elements.total.value, n);
+    box.innerHTML = `<div class="fin-row"><label>期數 <input type="number" name="payInstallments" min="2" max="36" value="${n}" style="width:80px"></label>
+      <label>首期月份 <input type="month" name="payFirstMonth" value="${esc(first)}"></label></div>
+      <div id="ib-amts">${amounts.map((a, i) => `<label>第 ${i + 1} 期金額<input data-amt type="number" step="0.01" value="${a}"></label>`).join('')}</div>
+      <p class="fin-muted">預設平均分，加總要等於含稅合計。每一期金額可改；付款月份確認後會從首期逐月排，之後在付款明細還能改。</p>`;
+    const refill = (keep) => {
+      const count = Math.min(36, Math.max(2, Number(form.elements.payInstallments.value) || 2));
+      const prev = keep ? [...box.querySelectorAll('[data-amt]')].map((el) => el.value) : [];
+      const next = splitEven(form.elements.total.value, count);
+      $('#ib-amts', box).innerHTML = next.map((a, i) => `<label>第 ${i + 1} 期金額<input data-amt type="number" step="0.01" value="${prev[i] ?? a}"></label>`).join('');
+    };
+    form.elements.payInstallments.oninput = () => refill(false);
+    form.elements.total.oninput = () => { if (form.elements.payTerms.value === '分期') refill(false); };
   }
   function cardForm(f) {
     const c = f.contact || {};
@@ -220,6 +255,11 @@
     let sheetState = null;
     const wire = () => {
       const el = form.elements, r = routeOf(type);
+      if (r === 'finance' && el.payTerms) {
+        const show = () => drawInstallments(form, el.payTerms.value === '分期' ? {n: Number(f.payInstallments) || 2, first: f.payFirstMonth || el.month.value, amounts: Array.isArray(f.payAmounts) ? f.payAmounts : null} : null);
+        el.payTerms.onchange = () => drawInstallments(form, null);
+        show();
+      }
       if (r === 'card') el.orgId.onchange = () => { $('.ib-new', dlg).style.display = el.orgId.value ? 'none' : 'grid'; };
       if (r === 'resignation') {
         const refresh = async () => {
@@ -267,7 +307,18 @@
       if (!type) { ctx.notify?.('請選文件種類'); return; }
       const el = form.elements, num = (v) => (v === '' ? null : Number(v)), r = routeOf(type);
       let payload = {docType: type};
-      if (r === 'finance') payload = {...payload, company: el.company.value || null, orgId: el.orgId.value || null, counterpartyName: el.counterpartyName.value, invoiceNumber: el.invoiceNumber.value, date: el.date.value || null, month: el.month.value || null, net: num(el.net.value), tax: num(el.tax.value), total: num(el.total.value), category: el.category.value || null, description: el.description.value, countInPnl: el.countInPnl.checked};
+      if (r === 'finance') {
+        payload = {...payload, company: el.company.value || null, orgId: el.orgId.value || null, counterpartyName: el.counterpartyName.value, invoiceNumber: el.invoiceNumber.value, date: el.date.value || null, month: el.month.value || null, net: num(el.net.value), tax: num(el.tax.value), total: num(el.total.value), category: el.category.value || null, description: el.description.value, note: el.note?.value || '', countInPnl: el.countInPnl.checked};
+        if (el.payTerms) {
+          payload.payTerms = el.payTerms.value;
+          payload.savePayDefault = Boolean(el.savePayDefault?.checked);
+          if (el.payTerms.value === '分期') {
+            payload.payInstallments = Number(el.payInstallments?.value || 0);
+            payload.payFirstMonth = el.payFirstMonth?.value || null;
+            payload.payAmounts = [...form.querySelectorAll('[data-amt]')].map((el) => Number(el.value));
+          }
+        }
+      }
       else if (r === 'card') payload = {...payload, orgId: el.orgId.value || null, newOrg: el.orgId.value ? null : {name: el.newName.value, kind: el.newKind.value}, contact: {name: el.cName.value, title: el.cTitle.value, phones: el.cPhones.value.split(/[、,，]/), email: el.cEmail.value, address: el.cAddress.value}};
       else if (r === 'hr') { if (!el.employeeId.value) { ctx.notify?.('請選擇員工'); return; } payload = {...payload, employeeId: el.employeeId.value, expiresOn: el.expiresOn?.value || null}; }
       else if (r === 'resignation') {

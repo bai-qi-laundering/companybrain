@@ -11,6 +11,7 @@ import {
   saveToInbox, fileDocument, normalizeDate, normalizeMonth, AUTO_CONFIDENCE, DOC_TYPES, EXPENSE_CATEGORIES, INCOME_CATEGORIES, INBOX_FOLDER,
 } from './finance.mjs';
 import {editedFields, processDocument} from './finance-routes.mjs';
+import {syncSchedules, savePayTermsOnly} from './finance-pay.mjs';
 import {safeJoinRoot, orgDirectoryKind, resolveEntityFolder} from './directory-docs.mjs';
 import {saveUpload, fileId} from './hr-docs.mjs';
 import {runAfterUpload} from './hr-ocr.mjs';
@@ -331,6 +332,8 @@ async function confirmFinance({store, fin, inbox, doc, body, actor}) {
   await inbox.setDoc(d.id, {route: 'finance', pii: false, target: {type: 'finance', storedPath}});
   await fin.replaceEntry(d, fields, actor);
   await fin.learn(fields);
+  await syncSchedules(fin.pool, d.id, fields);
+  if (body.savePayDefault && fields.orgId && fields.payTerms) await savePayTermsOnly(fin.pool, fields.orgId, fields.payTerms, fields.payInstallments, actor);
   return {result: {storedPath}, auditNote: fields.orgName || ''};
 }
 
