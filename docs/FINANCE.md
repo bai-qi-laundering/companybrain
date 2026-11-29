@@ -37,12 +37,56 @@
 - 未稅基準：Excel 只有含稅數字，匯入的月份在未稅模式下仍顯示含稅。
 - 預覽（dry-run）：「財務 → 設定 → 匯入原本的損益表 Excel → 預覽」，或在有檔案副本的電腦上執行 `node scripts/finance-excel-preview.mjs <檔案.xlsx> [--until 2026-10]`（只讀檔案，不連資料庫）。API：`POST /api/finance/import-excel {path, until, dryRun}`，dryRun 預設為 true。
 
+## 應付付款
+損益仍依**憑證月**整張認列（權責）。分期不拆費用：整張記在憑證月，付款只記在排程上。
+
+憑證是 `fin_documents` + `fin_entries`。另外兩張表只記付款、不回寫金額：
+- `fin_schedules`：一張憑證 1～N 筆（付款月份、到期日、本期金額、期數）。狀態**不另存**，用已付金額算出：未付／部分付／已付。
+- `fin_payments` + `fin_payment_alloc`：付款日、方式（匯款／現金／支票／其他）、這筆付款的備註；一筆付款可分配到多期（一次付多期），分配金額可以少於本期（部分付）。
+
+付款條件：
+- **當月**：到期日＝憑證月月底。
+- **月結**：到期日＝憑證月再加兩個月的 2 號（11/13 → 次年 1 月 2 日）。假日不順延。
+- **分期**：預設平均分，餘數在最後一期，加總必須等於合計。每一期的金額和付款月之後都能改。
+
+備註只有憑證上的一欄（`fields.note`）。損益表明細和付款明細改的是同一欄。付款記錄自己的備註只描述那一筆付款。不到期提醒。
+
+收件匣確認進項發票／收據時可填付款條件；分期要填期數、首期月份、各期金額，確認後產生排程。勾「記成這家廠商的預設」會寫進廠商主檔，也會像科目一樣記在 `fin_rules.pay_terms`。下次辨識：廠商主檔優先，其次規則，否則月結。
+
+廠商匯款在 `fin_org_remit`（銀行、分行、戶名、預設付款條件）。帳號用跟員工存簿相同的 `HR_PII_KEY` 加密，畫面預設只顯示末四碼，登入後可顯示完整帳號。不放進 `cb_organizations` 的 payload，避免匯出資料時帶出帳號。
+
+損益表該月明細欄位對齊原本 Excel：月份、科目、廠商、期間/備註、金額、稅額、合計、付款月份、抬頭、憑證日期、發票號碼、付款記錄、備註。付款月份用民國年（115/12）；分期顯示「116/01 起分 5 期」，點了到付款明細。
+
+「付款明細」依付款月份列出排程，只含有發票或收據的廠商款（含租車、水電、貸款），不含薪資和收入。抬頭、憑證日期、發票號碼、備註兩頁都可改。點廠商名到名錄 `#org=<id>&doc=<憑證id>`，該頁顯示匯款資料和這張原檔。
+
+### 各月明細 Excel
+跟上面「匯入原本的損益表 Excel」不同：那一個是整月彙總（`excel-import`，該月以 Excel 為準）。明細匯入是一列一張憑證，`source=excel-lines`，**不會**把整個月鎖成彙總。
+
+```
+node scripts/migrate-finance-pay.mjs
+node scripts/finance-excel-lines.mjs "115年支出明細/某月明細.xlsx" --year 2026
+node scripts/finance-excel-lines.mjs "115年支出明細/某月明細.xlsx" --year 2026 --apply
+node scripts/finance-excel-lines.mjs 檔案.xlsx --apply --skip "1月:5,AB12345678" --include "1月:8"
+node scripts/finance-excel-lines.mjs --rollback <批次uuid>
+```
+
+- 預設 dry-run。`--apply` 才寫入。`--json` 輸出 JSON。
+- 讀工作表「1月」～「12月」。欄位同明細表。1–8 月 H 欄（付款月份）可以沒有表頭，仍依欄位位置讀。付款月份是民國年字串，例如 `115/12`、`116/01 起分 5 期`。
+- 略過收入、薪資、合計為 0、合計／小計列。
+- 衝突（不新增憑證）：發票號碼已存在；或同月 + 含稅合計 + 廠商名／別名模糊對到。對到**一筆**憑證時只補付款排程，不改金額和科目。對到多筆就整列跳過。
+- `--skip` / `--include`（或 `--skip-file` / `--include-file`）用「工作表:列號」或發票號碼。有 `--include` 時只處理清單裡的列。
+- 分期列標待確認，費用不拆，排程先掛一整筆，等在付款明細調整。
+- 連線用 `PGHOST` `PGPORT` `PGDATABASE` `PGUSER` `PGPASSWORD`，不讀 `.env`。
+- 若該月已經用舊的 `excel-import` 匯過彙總，明細仍可寫入，但損益表該月不會再加計（預覽會警告）。
+
+資料表遷移（可重複執行，不改既有列）會在財務功能啟動時自動跑；也可以先執行 `node scripts/migrate-finance-pay.mjs`。
+
 ## 資料表
-`fin_documents`（文件與辨識結果）、`fin_entries`（損益項目；文件產生或手動）、`fin_rules`（確認後學到的對象／統編／科目）、`fin_settings`（集團公司）、`fin_revenue_months`（對帳單營收快取）。
+`fin_documents`（文件與辨識結果）、`fin_entries`（損益項目；文件產生或手動）、`fin_rules`（確認後學到的對象／統編／科目／付款條件）、`fin_settings`（集團公司）、`fin_revenue_months`（對帳單營收快取）、`fin_schedules`（付款排程）、`fin_payments`／`fin_payment_alloc`（付款記錄）、`fin_org_remit`（廠商預設付款條件與匯款；帳號加密）。
 
 ## 部署注意
 - NAS 自動部署器只複製 `FILES` 清單內的檔案，且不會更新自己。這個 PR 已把 finance 檔案加入清單，但 NAS 上那份 `scripts/nas-auto-deploy.py` 要手動更新一次；否則合併後自動部署會因 Dockerfile 找不到 finance 檔案而建置失敗並回滾（舊版照常運作）。
-- 新檔案 `finance-revenue.mjs`、`finance-import.mjs`、`finance-excel/pnl_import.py`、修改的 `google-sa.mjs`、`hr-sheet-sync.mjs` 要手動複製一次（`hr-*` 不在自動部署清單）。
+- 新檔案 `finance-revenue.mjs`、`finance-import.mjs`、`finance-pay.mjs`、`finance-lines.mjs`、`finance-excel/pnl_import.py`、`finance-excel/lines_import.py`、修改的 `google-sa.mjs`、`hr-sheet-sync.mjs` 要手動複製一次（`hr-*` 不在自動部署清單）。明細匯入腳本 `scripts/finance-excel-lines.mjs` 在本機對資料庫執行，不進自動部署。
 - `HR_SHEET_SYNC_MINUTES` 預設改為 10，NAS compose.yaml 需同步。
 - 新環境變數（選填）：`FINANCE_FIRESTORE_PROJECT`（預設 hotel-inventory-3a1ad）、`FINANCE_COMPANY_TAX_IDS`（逗號分隔，預設 96842769）、`FINANCE_AUTO_CONFIDENCE`。compose.yaml 已加，NAS 的 compose.yaml 需手動同步。
 - 需要 `NAS_DIRECTORY_ROOT` 已掛載（compose.directory-docs.yaml）。

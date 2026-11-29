@@ -7,7 +7,7 @@
   const money = (v) => (v === null || v === undefined || v === '' ? '' : Number(v).toLocaleString('zh-TW', {maximumFractionDigits: 2}));
   const thisYear = () => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei', year: 'numeric'}).format(new Date());
   const thisMonth = () => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit'}).format(new Date());
-  let ctx = {}, meta = null, tab = 'filed', year = thisYear(), basis = 'total', filedMonth = '', entryMonth = thisMonth();
+  let ctx = {}, meta = null, tab = 'filed', year = thisYear(), basis = 'total', filedMonth = '', entryMonth = thisMonth(), payMonth = thisMonth();
   let filed = [];
 
   const CSS = `
@@ -27,7 +27,9 @@
   .fin-preview{border:1px solid var(--line);border-radius:6px;min-height:260px;max-height:70vh;overflow:auto;display:flex;align-items:center;justify-content:center;background:#f7f9fa}
   .fin-preview img{max-width:100%;display:block}.fin-form{display:grid;grid-template-columns:1fr 1fr;gap:10px}.fin-form label{font-size:12px;color:var(--muted)}
   .fin-form input,.fin-form select,.fin-form textarea{width:100%;border:1px solid var(--line);border-radius:4px;padding:7px;background:#fff;color:var(--ink);margin-top:3px}
-  .fin-form .wide{grid-column:1/-1}@media(max-width:760px){.fin-review{grid-template-columns:1fr}.fin-form{grid-template-columns:1fr}}`;
+  .fin-form .wide{grid-column:1/-1}.fin-table input,.fin-table select{border:1px solid var(--line);border-radius:4px;padding:3px 5px;background:#fff;color:var(--ink);width:auto;margin:0}
+  .fin-status{font-size:12px;border-radius:8px;padding:1px 6px}.fin-status.wait{background:#fff6e0}.fin-status.part{background:#e7f0ff}.fin-status.paid{background:#e5f6ea}
+  @media(max-width:760px){.fin-review{grid-template-columns:1fr}.fin-form{grid-template-columns:1fr}}`;
 
   function ensureCss() {
     if ($('#fin-style')) return;
@@ -45,6 +47,7 @@
       <div class="fin-tabs">
       <button data-tab="filed" class="${tab === 'filed' ? 'on' : ''}">已歸檔</button>
       <button data-tab="pnl" class="${tab === 'pnl' ? 'on' : ''}">損益表</button>
+      <button data-tab="pay" class="${tab === 'pay' ? 'on' : ''}">付款明細</button>
       <button data-tab="settings" class="${tab === 'settings' ? 'on' : ''}">設定</button></div><div id="fin-body"></div>`;
     $$('[data-tab]', root).forEach((b) => b.onclick = () => { tab = b.dataset.tab; paint(root); });
     $('#fin-go-inbox', root).onclick = (e) => { e.preventDefault(); ctx.openInbox?.(); };
@@ -57,6 +60,7 @@
       const body = $('#fin-body', root);
       if (tab === 'filed') await paintFiled(root, body);
       else if (tab === 'settings') await paintSettings(root, body);
+      else if (tab === 'pay') await paintPay(root, body);
       else await paintPnl(root, body);
     } catch (e) { root.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   }
@@ -136,6 +140,36 @@
     draw();
   }
 
+  function vendorLink(name, orgId, docId) {
+    if (!name) return '';
+    if (!orgId) return esc(name);
+    const hash = '#org=' + encodeURIComponent(orgId) + (docId ? '&doc=' + encodeURIComponent(docId) : '');
+    return `<a href="${hash}" data-org="${esc(orgId)}" data-doc="${esc(docId || '')}">${esc(name)}</a>`;
+  }
+  function payCell(e) {
+    if (!e.payLabel) return '<td></td>';
+    return `<td><button type="button" class="fin-btn" data-paymonth="${esc(e.payMonth || '')}">${esc(e.payLabel)}${e.payPending ? '（待確認）' : ''}</button></td>`;
+  }
+  function voucherCells(e) {
+    if (!e.docId) return `<td></td><td></td><td></td><td></td><td>${esc(e.note || '')}</td>`;
+    const companies = meta?.companies || [];
+    const extra = e.company && !companies.some((c) => c.name === e.company) ? `<option selected>${esc(e.company)}</option>` : '';
+    return `<td><select data-v="company" data-doc="${e.docId}"><option value=""></option>${extra}${companies.map((c) => `<option value="${esc(c.name)}"${c.name === e.company ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></td>
+      <td><input data-v="date" data-doc="${e.docId}" type="date" value="${esc(e.date || '')}"></td>
+      <td><input data-v="invoiceNumber" data-doc="${e.docId}" value="${esc(e.invoiceNumber || '')}" style="width:120px"></td>
+      <td>${esc(e.payRecord || '')}</td>
+      <td><input data-v="note" data-doc="${e.docId}" value="${esc(e.note || '')}" style="width:140px"></td>`;
+  }
+  function bindVoucher(root, body, repaint) {
+    $$('[data-org]', body).forEach((a) => a.onclick = (e) => { if (!ctx.openOrg) return; e.preventDefault(); ctx.openOrg(a.dataset.org, a.dataset.doc || null); });
+    $$('[data-paymonth]', body).forEach((b) => b.onclick = () => { if (b.dataset.paymonth) payMonth = b.dataset.paymonth; tab = 'pay'; paint(root); });
+    $$('[data-v]', body).forEach((el) => el.onchange = async () => {
+      try { await api('/api/finance/documents/' + el.dataset.doc + '/voucher', 'PATCH', {[el.dataset.v]: el.value}); ctx.notify?.('已更新憑證'); if (repaint) repaint(); }
+      catch (err) { ctx.notify?.(err.message); }
+    });
+  }
+  const statusTag = (s, pending) => pending ? '<span class="fin-status wait">待確認</span>' : `<span class="fin-status ${s === '已付' ? 'paid' : s === '部分付' ? 'part' : 'wait'}">${esc(s)}</span>`;
+
   async function paintPnl(root, body) {
     const p = await api(`/api/finance/pnl?year=${year}&basis=${basis}`);
     const entries = (await api('/api/finance/entries?month=' + entryMonth)).entries;
@@ -151,15 +185,15 @@
       ${row('總支出', p.expenseTotal, p.expenseYear, 'sum')}${row('收入（對帳單）', p.revenue, p.revenueYear, '', '收入')}${row('其他收入', p.otherIncome, p.otherIncomeYear)}${row('收入合計', p.income, p.incomeYear, 'sum')}${row('淨利', p.profit, p.profitYear, 'profit')}
       </tbody></table></div>
       <p class="fin-muted" style="margin-top:6px">收入取自百麒系統後台「已寄出」的對帳單（含稅應付金額），每天自動更新本月與上月；銷項發票只歸檔不計入。薪資＝人資每月實發合計（滑鼠移到 * 看人數），加上手動薪資調整。支出只計入已歸檔且勾選計入的文件和手動項目。</p>
-      <h2 style="font-size:17px;margin:20px 0 6px">手動項目與明細</h2>
-      <p class="fin-muted">「其他收入」只填對帳單以外的收入（例如廢品出售、利息、補助），洗滌營收已自動計入，重複填會算兩次。「薪資」只填人資實發以外的調整（例如預支、年終）。</p>
+      <h2 style="font-size:17px;margin:20px 0 6px">${esc(entryMonth)} 明細</h2>
+      <p class="fin-muted">損益依憑證月整張認列，分期不拆到各付款月。付款月份點下去到付款明細。抬頭、憑證日期、發票號碼、備註改的是同一張憑證，付款明細看到的也是這一欄。「其他收入」只填對帳單以外的收入；「薪資」只填人資實發以外的調整。</p>
       <form class="fin-row" id="fin-manual"><input type="month" name="month" value="${esc(entryMonth)}" required>
-        <select name="category" required>${catOptions('')}</select><input name="counterparty" placeholder="對象（例如 欣雄、合庫）" style="width:150px">
-        <input name="description" placeholder="摘要" style="width:180px"><input name="total" type="number" step="0.01" placeholder="含稅金額" required style="width:120px">
+        <select name="category" required>${catOptions('')}</select><input name="counterparty" placeholder="廠商" style="width:140px">
+        <input name="description" placeholder="期間／備註" style="width:160px"><input name="total" type="number" step="0.01" placeholder="合計" required style="width:110px">
         <button class="fin-btn pri">新增</button></form>
-      <div class="fin-scroll"><table class="fin-table fin-left"><thead><tr><th>月份</th><th>科目</th><th>對象</th><th>摘要</th><th>含稅</th><th>來源</th><th></th></tr></thead><tbody>
-      ${entries.map((e) => `<tr><td>${esc(e.month)}</td><td>${esc(e.category)}</td><td>${esc(e.counterparty || '')}</td><td>${esc(e.description || '')}</td><td style="text-align:right">${money(e.total)}</td><td>${e.source === 'manual' ? '手動' : e.source === 'excel-import' ? '原 Excel' : esc(e.docType || '文件')}</td>
-        <td>${e.source === 'excel-import' ? '' : e.source === 'manual' ? `<button class="fin-btn warn" data-del="${e.id}">刪除</button>` : `<a class="fin-btn" href="/api/finance/documents/${e.docId}/file" target="_blank" rel="noopener">原檔</a>`}</td></tr>`).join('') || `<tr><td colspan="7">${esc(entryMonth)} 沒有項目。</td></tr>`}
+      <div class="fin-scroll"><table class="fin-table fin-left"><thead><tr><th>月份</th><th>科目</th><th>廠商</th><th>期間/備註</th><th>金額</th><th>稅額</th><th>合計</th><th>付款月份</th><th>抬頭</th><th>憑證日期</th><th>發票號碼</th><th>付款記錄</th><th>備註</th><th></th></tr></thead><tbody>
+      ${entries.map((e) => `<tr><td>${esc(e.month)}</td><td>${esc(e.category)}</td><td>${vendorLink(e.counterparty, e.orgId, e.docId)}</td><td>${esc(e.description || '')}</td><td style="text-align:right">${money(e.net)}</td><td style="text-align:right">${money(e.tax)}</td><td style="text-align:right">${money(e.total)}</td>${payCell(e)}${voucherCells(e)}
+        <td>${e.source === 'manual' ? `<button class="fin-btn warn" data-del="${e.id}">刪除</button>` : e.hasFile ? `<a class="fin-btn" href="/api/finance/documents/${e.docId}/file" target="_blank" rel="noopener">原檔</a>` : ''}</td></tr>`).join('') || `<tr><td colspan="14">${esc(entryMonth)} 沒有項目。</td></tr>`}
       </tbody></table></div>`;
     $('#fin-rev', body).onclick = async (ev) => {
       ev.target.disabled = true; $('#fin-rev-msg', body).textContent = '讀取對帳單中…';
@@ -186,6 +220,64 @@
       if (!confirm('刪除這筆手動項目？')) return;
       try { await api('/api/finance/entries/' + b.dataset.del, 'DELETE'); paintPnl(root, body); } catch (err) { ctx.notify?.(err.message); }
     });
+    bindVoucher(root, body, () => paintPnl(root, body));
+  }
+
+  async function paintPay(root, body) {
+    const data = await api('/api/finance/payments?month=' + payMonth);
+    const rows = data.rows || [];
+    body.innerHTML = `<div class="fin-row"><label>付款月份 <input type="month" id="fin-paym" value="${esc(payMonth)}"></label>
+      <span class="fin-muted">${rows.length} 筆排程（只含有發票或收據的廠商款，含租車、水電、貸款；不含薪資、收入）</span></div>
+      <p class="fin-muted">勾選後可一次付多期，金額改小就是部分付。抬頭、憑證日期、發票號碼、備註與損益表明細是同一張憑證。</p>
+      <form class="fin-row" id="fin-pay">
+        <label>付款日 <input type="date" name="payDate" value="${esc(payMonth + '-01')}" required></label>
+        <label>方式 <select name="method">${(meta.payMethods || ['匯款', '現金', '支票', '其他']).map((m) => `<option>${esc(m)}</option>`).join('')}</select></label>
+        <input name="note" placeholder="這筆付款的備註（選填）" style="width:200px">
+        <button class="fin-btn pri">登記勾選的付款</button></form>
+      <div class="fin-scroll"><table class="fin-table fin-left"><thead><tr><th></th><th>狀態</th><th>到期日</th><th>科目</th><th>廠商</th><th>期數</th><th>本期</th><th>已付</th><th>本次</th><th>抬頭</th><th>憑證日期</th><th>發票號碼</th><th>付款記錄</th><th>備註</th><th></th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${r.status === '已付' ? '' : `<input type="checkbox" data-pick="${r.id}" data-remain="${r.remain}">`}</td><td>${statusTag(r.status, !r.confirmed)}</td><td>${esc(r.dueDate)}</td><td>${esc(r.category)}</td><td>${vendorLink(r.vendor, r.orgId, r.docId)}</td><td>${r.terms === '分期' ? esc(r.seq) : '1'}</td><td style="text-align:right">${money(r.amount)}</td><td style="text-align:right">${money(r.paid)}</td><td>${r.status === '已付' ? '' : `<input data-amt="${r.id}" type="number" step="0.01" value="${r.remain}" style="width:90px">`}</td>
+        <td><select data-v="company" data-doc="${r.docId}"><option value=""></option>${(r.company && !(meta.companies || []).some((c) => c.name === r.company)) ? `<option selected>${esc(r.company)}</option>` : ''}${(meta.companies || []).map((c) => `<option value="${esc(c.name)}"${c.name === r.company ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></td>
+        <td><input data-v="date" data-doc="${r.docId}" type="date" value="${esc(r.date || '')}"></td>
+        <td><input data-v="invoiceNumber" data-doc="${r.docId}" value="${esc(r.invoiceNumber || '')}" style="width:120px"></td>
+        <td>${esc(r.payRecordText || '')}</td>
+        <td><input data-v="note" data-doc="${r.docId}" value="${esc(r.note || '')}" style="width:120px"></td>
+        <td><button type="button" class="fin-btn" data-sched="${r.docId}">調整排程</button>${r.payments.map((p) => ` <button type="button" class="fin-btn warn" data-unpay="${p.id}">刪 ${esc(p.payDate)}</button>`).join('')}</td></tr>`).join('') || '<tr><td colspan="15">這個付款月沒有要付的廠商款。</td></tr>'}
+      </tbody></table></div><div id="fin-sched"></div>`;
+    $('#fin-paym', body).onchange = (e) => { payMonth = e.target.value; paintPay(root, body); };
+    bindVoucher(root, body, () => paintPay(root, body));
+    $$('[data-unpay]', body).forEach((b) => b.onclick = async () => {
+      if (!confirm('刪除這筆付款記錄？')) return;
+      try { await api('/api/finance/payments/' + b.dataset.unpay, 'DELETE'); paintPay(root, body); } catch (err) { ctx.notify?.(err.message); }
+    });
+    $$('[data-sched]', body).forEach((b) => b.onclick = () => openSchedules(root, body, b.dataset.sched));
+    $('#fin-pay', body).onsubmit = async (e) => {
+      e.preventDefault();
+      const picks = $$('[data-pick]', body).filter((el) => el.checked);
+      if (!picks.length) { ctx.notify?.('請勾選要付的期數'); return; }
+      const allocations = picks.map((el) => ({scheduleId: el.dataset.pick, amount: Number($('[data-amt="' + el.dataset.pick + '"]', body).value)}));
+      try {
+        const r = await api('/api/finance/payments', 'POST', {payDate: e.target.payDate.value, method: e.target.method.value, note: e.target.note.value, allocations});
+        ctx.notify?.(`已登記 ${money(r.amount)} 元（${r.allocations} 期）`);
+        paintPay(root, body);
+      } catch (err) { ctx.notify?.(err.message); }
+    };
+  }
+
+  async function openSchedules(root, body, docId) {
+    const box = $('#fin-sched', body);
+    const data = await api('/api/finance/documents/' + docId + '/schedules');
+    const lines = data.schedules.length ? data.schedules : [{payMonth, amount: data.total}];
+    box.innerHTML = `<form id="fin-sched-form" class="fin-card" style="display:block"><h3>調整付款排程</h3>
+      <p class="fin-muted">各期加總要等於憑證合計 ${money(data.total)}。待確認的分期可在這裡拆開；費用仍算在憑證月。</p>
+      <div id="fin-sched-lines">${lines.map((s) => `<div class="fin-row"><input type="month" data-m value="${esc(s.payMonth)}"><input type="number" step="0.01" data-a value="${s.amount}" style="width:120px"></div>`).join('')}</div>
+      <div class="fin-row"><button type="button" class="fin-btn" id="fin-sched-add">加一期</button><button class="fin-btn pri">儲存排程</button></div></form>`;
+    $('#fin-sched-add', box).onclick = () => { $('#fin-sched-lines', box).insertAdjacentHTML('beforeend', `<div class="fin-row"><input type="month" data-m value="${esc(payMonth)}"><input type="number" step="0.01" data-a value="0" style="width:120px"></div>`); };
+    $('#fin-sched-form', box).onsubmit = async (e) => {
+      e.preventDefault();
+      const next = [...box.querySelectorAll('#fin-sched-lines .fin-row')].map((row) => ({payMonth: $('[data-m]', row).value, amount: Number($('[data-a]', row).value)}));
+      try { await api('/api/finance/documents/' + docId + '/schedules', 'PUT', {lines: next}); ctx.notify?.('已更新排程'); paintPay(root, body); }
+      catch (err) { ctx.notify?.(err.message); }
+    };
   }
 
   window.CompanyFinance = {
