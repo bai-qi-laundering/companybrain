@@ -247,8 +247,13 @@ test('確認後產生排程、部分付與一次付多期、備註同一欄、�
     assert.equal((await (await ctx.api('/api/finance/payments?month=2027-01')).json()).rows.some((r) => r.docType === '貨款明細／對帳單'), false);
 
     const masked = await (await ctx.api('/api/finance/orgs/' + VENDOR + '/remit', 'PUT', {payTerms: '月結', bank: '合庫', branch: '市府', accountName: '永福化工', account: '12345678901234'})).json();
+    assert.equal(masked.payTerms, '月結');
     assert.equal(masked.account, '');
     assert.equal(masked.accountMasked, '••••1234');
+    const reopened = await (await ctx.api('/api/finance/orgs/' + VENDOR + '/remit')).json();
+    assert.equal(reopened.payTerms, '月結');
+    assert.equal(reopened.account, '');
+    assert.equal(reopened.accountMasked, '••••1234');
     assert.equal(JSON.stringify(masked).includes('12345678901234'), false);
     const revealed = await (await ctx.api('/api/finance/orgs/' + VENDOR + '/remit?reveal=1')).json();
     assert.equal(revealed.account, '12345678901234');
@@ -258,6 +263,17 @@ test('確認後產生排程、部分付與一次付多期、備註同一欄、�
     assert.equal(encryptSecret('12345678901234') === stored.account_enc, false);
     const kept = await (await ctx.api('/api/finance/orgs/' + VENDOR + '/remit', 'PUT', {bank: '合庫', account: '••••1234'})).json();
     assert.equal(kept.accountLast4, '1234');
+    assert.equal(kept.payTerms, '月結');
+    assert.equal(decryptSecret((await ctx.pool.query('SELECT account_enc FROM fin_org_remit WHERE org_id=$1', [VENDOR])).rows[0].account_enc), '12345678901234');
+    for (const term of ['當月', '分期']) {
+      const saved = await (await ctx.api('/api/finance/orgs/' + VENDOR + '/remit', 'PUT', {payTerms: term, payInstallments: term === '分期' ? 3 : null, bank: '合庫'})).json();
+      assert.equal(saved.payTerms, term);
+      assert.equal(saved.account, '');
+      assert.equal(saved.accountMasked, '••••1234');
+    }
+    const staged = await (await ctx.api('/api/finance/orgs/' + VENDOR + '/remit')).json();
+    assert.equal(staged.payTerms, '分期');
+    assert.equal(staged.payInstallments, 3);
     assert.equal(decryptSecret((await ctx.pool.query('SELECT account_enc FROM fin_org_remit WHERE org_id=$1', [VENDOR])).rows[0].account_enc), '12345678901234');
     delete process.env.HR_PII_KEY;
     assert.equal((await ctx.api('/api/finance/orgs/' + VENDOR + '/remit', 'PUT', {account: '999988887777'})).status, 400);

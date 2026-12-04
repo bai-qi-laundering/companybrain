@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import vm from 'node:vm';import {readFile} from 'node:fs/promises';import {webcrypto} from 'node:crypto';import {initialState,validateState} from '../backend/domain.mjs';
 const script=(await readFile(new URL('../index.html',import.meta.url),'utf8')).match(/<script>([\s\S]*?)<\/script>/)[1];
-function sandbox(nas){const nodes={},persisted={};let conflict=false,state={revision:0,...structuredClone(initialState)};function element(){return {value:'',open:false,innerHTML:'',textContent:'',hidden:true,elements:new Proxy({}, {get:(o,k)=>k==='namedItem'?name=>o[name]??=element():o[k]??=element()}),classList:{toggle(){}},addEventListener(type,fn){this.listeners??={};this.listeners[type]=fn},querySelector(selector){return selector==='[type="submit"]'?this.submit??=element():null},reset(){},focus(){},reportValidity(){return true},setCustomValidity(){},showModal(){this.open=true},close(){this.open=false}}}const $=selector=>{if(selector.startsWith('meta['))return nas?{}:null;if(selector==='dialog[open]')return null;return nodes[selector]??=element()};const calls=[];const context={document:{querySelector:$,querySelectorAll:()=>[],addEventListener(){}},localStorage:{getItem:k=>persisted[k]||null,setItem:(k,v)=>persisted[k]=v},Intl,Date,console,AbortController,URLSearchParams,location:{search:''},crypto:webcrypto,setTimeout:()=>1,clearTimeout(){},setInterval:()=>1,URL,Blob,window:{scrollTo(){}},alert(){},confirm:()=>true,fetch:async(path,options)=>{calls.push({path,options});if(path==='/api/session')return {ok:true,json:async()=>({csrf:'csrf',username:'admin1'})};if(path==='/api/state'){if(options.method==='PUT'){if(conflict)return {ok:false,status:409,json:async()=>({error:'版本衝突'})};state={...JSON.parse(options.body),revision:state.revision+1}}return {ok:true,json:async()=>structuredClone(state)}}throw new Error(path)},FormData:class{constructor(f){this.f=f}get(k){return this.f.data[k]}}};vm.createContext(context);vm.runInContext(script,context);return {$,context,calls,persisted,setConflict:()=>conflict=true,setState:value=>state=value,read:()=>state}}
+function sandbox(nas){const nodes={},persisted={};let conflict=false,state={revision:0,...structuredClone(initialState)};function element(){return {value:'',open:false,innerHTML:'',textContent:'',hidden:true,elements:new Proxy({}, {get:(o,k)=>k==='namedItem'?name=>o[name]??=element():o[k]??=element()}),classList:{toggle(){}},addEventListener(type,fn){this.listeners??={};this.listeners[type]=fn},querySelector(selector){return selector==='[type="submit"]'?this.submit??=element():null},reset(){},focus(){},reportValidity(){return true},setCustomValidity(){},showModal(){this.open=true},close(){this.open=false}}}const $=selector=>{if(selector.startsWith('meta['))return nas?{}:null;if(selector==='dialog[open]')return Object.values(nodes).find(n=>n.open)||null;return nodes[selector]??=element()};const calls=[];const context={document:{querySelector:$,querySelectorAll:()=>[],addEventListener(){}},localStorage:{getItem:k=>persisted[k]||null,setItem:(k,v)=>persisted[k]=v},Intl,Date,console,AbortController,URLSearchParams,location:{search:''},crypto:webcrypto,setTimeout:()=>1,clearTimeout(){},setInterval:()=>1,URL,Blob,window:{scrollTo(){}},alert(){},confirm:()=>true,fetch:async(path,options)=>{calls.push({path,options});if(path==='/api/session')return {ok:true,json:async()=>({csrf:'csrf',username:'admin1'})};if(path==='/api/state'){if(options.method==='PUT'){if(conflict)return {ok:false,status:409,json:async()=>({error:'版本衝突'})};state={...JSON.parse(options.body),revision:state.revision+1}}return {ok:true,json:async()=>structuredClone(state)}}throw new Error(path)},FormData:class{constructor(f){this.f=f}get(k){return this.f.data[k]}}};vm.createContext(context);vm.runInContext(script,context);return {$,context,calls,persisted,setConflict:()=>conflict=true,setState:value=>state=value,read:()=>state}}
 test('NAS boot loads real data and writes only after acknowledgement',async()=>{const c=sandbox(true);await new Promise(r=>setTimeout(r,0));assert.equal(vm.runInContext('nasReady',c.context),true);assert(!c.$('#content').innerHTML.includes('準備合約續約'));assert(!c.$('#content').innerHTML.includes('class="org"'));const f=c.$('#task-form');f.data={title:'測試待辦',dueDate:'2026-10-07',org:'baiqi',note:'測試'};await f.onsubmit({preventDefault(){},target:f});assert.equal(c.read().tasks.length,1);assert.equal(c.read().records.length,1);assert.equal(c.read().records[0].linkedTaskId,c.read().tasks[0].id);assert.equal(c.read().revision,1);assert.equal(c.calls.at(-1).options.headers['X-CSRF-Token'],'csrf');assert.equal(Object.keys(c.persisted).length,0);c.setConflict();f.data.title='不應寫入';await f.onsubmit({preventDefault(){},target:f});assert.equal(c.read().tasks.length,1);assert(c.$('#sync-error').textContent.includes('衝突'));});
 test('static demo still stores locally and does not call Gemini',async()=>{const c=sandbox(false),f=c.$('#task-form');f.data={title:'本機待辦',dueDate:'',org:'baiqi',note:''};await f.onsubmit({preventDefault(){},target:f});assert(c.persisted['company-memory-tasks-v1']);assert.equal(c.calls.length,0);});
 
@@ -143,6 +143,80 @@ test('header search for 天車 shows 永隆五金 with a highlighted record snip
  assert(html.includes('永隆五金'));
  assert(html.includes('<mark>')||html.includes('天車維修'));
  assert(!html.includes('沒有符合的對象'));
+});
+
+test('login loads company data while the login dialog is still open', async () => {
+  const c = sandbox(true);
+  await new Promise((r) => setTimeout(r, 0));
+  const orig = c.context.fetch;
+  c.context.fetch = async (path, options) => path === '/api/login'
+    ? {ok: true, status: 200, json: async () => ({csrf: 'csrf-login'})}
+    : orig(path, options);
+  const run = (code) => vm.runInContext(code, c.context);
+  run("nasReady=false; organizations=[]; records=[]; tasks=[]; render(); renderConnection(); $('#login-dialog').showModal();");
+  assert.equal(c.$('#login-dialog').open, true);
+  assert.match(c.$('#content').innerHTML, /登入後即可查看/);
+  assert.equal(run('nasReady'), false);
+  await run('refreshNas()');
+  assert.equal(run('nasReady'), false, 'open dialog still blocks background refresh');
+  const form = c.$('#login-form');
+  form.querySelector = (sel) => (sel === 'button' || sel === '[type="submit"]') ? (form._btn ||= {disabled: false}) : null;
+  form.elements.username.value = 'admin1';
+  form.elements.password.value = 'secret';
+  await form.onsubmit({preventDefault(){}, target: form});
+  assert.equal(run('nasReady'), true);
+  assert.equal(c.$('#login-dialog').open, false);
+  assert.equal(form.elements.password.value, '');
+  assert.equal(c.$('#login-error').textContent, '');
+  assert.doesNotMatch(c.$('#content').innerHTML, /登入後即可查看/);
+  assert.match(c.$('#connection-bar').innerHTML, /NAS 已連線/);
+  assert.equal(run('nasCsrf'), 'csrf-login');
+});
+
+test('clicks inside vendor payment terms do not rebuild the form', async () => {
+  const c = sandbox(true);
+  await new Promise((r) => setTimeout(r, 0));
+  const panel = {dataset: {org: 'equipment'}};
+  const card = {dataset: {org: 'equipment'}};
+  c.context.document.querySelectorAll = (sel) => {
+    if (sel === 'button.org[data-org]') return [card];
+    if (sel === '[data-org]') return [panel, card];
+    return [];
+  };
+  const box = c.$('#fin-org-pay');
+  box.dataset = {org: 'equipment'};
+  const saved = [];
+  const orig = c.context.fetch;
+  c.context.fetch = async (path, options) => {
+    if (String(path).includes('/remit')) {
+      if (options && options.method === 'PUT') {
+        saved.push(JSON.parse(options.body));
+        return {ok: true, status: 200, json: async () => ({payTerms: saved.at(-1).payTerms, payInstallments: saved.at(-1).payInstallments, bank: saved.at(-1).bank || '', branch: '', accountName: '', accountLast4: '1234', accountMasked: '••••1234', account: ''})};
+      }
+      return {ok: true, status: 200, json: async () => ({payTerms: '月結', payInstallments: null, bank: '合庫', branch: '市府', accountName: '永福', accountLast4: '1234', accountMasked: '••••1234', account: ''})};
+    }
+    return orig(path, options);
+  };
+  vm.runInContext("organizations=organizations.concat([{id:'equipment',name:'青禾設備',kind:'設備商',mark:'青',en:'',contact:'',role:'',manager:'',contract:'',memo:'',prices:[]}]); selected='equipment'; view='vendors'; tab='總覽'; render()", c.context);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(panel.onclick, undefined);
+  assert.equal(typeof card.onclick, 'function');
+  const page = c.$('#content').innerHTML;
+  assert.match(page, /id="fin-org-pay"/);
+  assert.match(page, /data-org="equipment"/);
+  const formHtml = box.innerHTML;
+  assert.match(formHtml, /<select name="payTerms">/);
+  for (const term of ['當月', '月結', '分期']) assert.match(formHtml, new RegExp('value="' + term + '"'));
+  assert.match(formHtml, /value="月結" selected/);
+  const selectHtml = formHtml.match(/<select name="payTerms">[\s\S]*?<\/select>/)[0];
+  assert.doesNotMatch(selectHtml, /readonly|disabled/);
+  assert.match(formHtml, /name="account"[^>]*readonly/);
+  assert.match(formHtml, /••••1234/);
+  const before = c.$('#content').innerHTML;
+  if (panel.onclick) panel.onclick();
+  assert.equal(c.$('#content').innerHTML, before);
+  card.onclick();
+  assert.equal(vm.runInContext('selected', c.context), 'equipment');
 });
 
 test('background NAS refresh leaves an open HR form alone', async () => {
