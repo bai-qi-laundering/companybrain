@@ -119,7 +119,7 @@ export function publicEntry(r, schedules = []) {
     id: r.id, month: r.month, kind: r.kind, category: r.category, counterparty: r.counterparty, description: r.description,
     net: numOrNull(r.net), tax: numOrNull(r.tax), total: Number(r.total), source: r.source, docId: r.doc_id, docName: r.original_name || null, docType: r.doc_type || f.docType || null,
     orgId: r.org_id || f.orgId || null,
-    company: f.company || '', date: f.date || '', invoiceNumber: f.invoiceNumber || '', note: f.note || '',
+    company: r.company || f.company || '', date: f.date || '', invoiceNumber: f.invoiceNumber || '', note: f.note || '',
     payTerms: f.payTerms || null, payLabel: payLabel(schedules), payMonth: schedules[0]?.payMonth || null,
     payPending: schedules.some((s) => !s.confirmed),
     payRecord: paymentRecordText(payments, f.payRecordText || ''),

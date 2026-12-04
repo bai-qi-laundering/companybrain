@@ -21,6 +21,7 @@
   .fin-btn{border:1px solid var(--line);border-radius:5px;padding:7px 12px;background:#fff;white-space:nowrap}.fin-btn.pri{background:var(--green);color:#fff;border-color:var(--green)}.fin-btn.warn{color:#a33}
   .fin-table{width:100%;border-collapse:collapse;background:#fff;font-size:13px}.fin-table th,.fin-table td{border:1px solid var(--line);padding:5px 7px;text-align:right;white-space:nowrap}
   .fin-table th:first-child,.fin-table td:first-child{text-align:left;position:sticky;left:0;background:#fff}.fin-table tr.sum td{font-weight:700;background:var(--soft)}.fin-table tr.profit td{font-weight:700}
+  .fin-table tr.sub td:first-child{padding-left:22px}
   .fin-table td.neg{color:#b03030}.fin-scroll{overflow-x:auto;border-radius:6px}.fin-left td,.fin-left th{text-align:left}
   .fin-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0}.fin-row select,.fin-row input{border:1px solid var(--line);border-radius:4px;padding:7px;background:#fff;width:auto;margin-top:0}
   dialog.fin-dialog{width:min(980px,calc(100% - 20px))}.fin-review{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:18px}
@@ -81,12 +82,13 @@
   }
 
   function revenueLine(p) {
+    const rec = (p.receiptMonths || []).length ? `${p.receiptMonths.map((m) => Number(m.slice(5))).join('、')} 月依點收表；` : '';
     const xl = (p.excelMonths || []).length ? `${p.excelMonths.map((m) => Number(m.slice(5))).join('、')} 月依原 Excel；` : '';
     const st = Object.entries(p.revenueStatus || {});
     if (!st.length) return xl + '營收還沒讀取過，請按「更新營收」';
     const errs = st.filter(([, v]) => v.error);
     const last = st.map(([, v]) => v.fetchedAt).filter(Boolean).sort().pop();
-    return xl + (last ? '營收更新於 ' + new Date(last).toLocaleString('zh-TW', {timeZone: 'Asia/Taipei', hour12: false}) : '') + (errs.length ? `；${errs.length} 個月更新失敗：${errs[0][1].error}` : '');
+    return rec + xl + (last ? '營收更新於 ' + new Date(last).toLocaleString('zh-TW', {timeZone: 'Asia/Taipei', hour12: false}) : '') + (errs.length ? `；${errs.length} 個月更新失敗：${errs[0][1].error}` : '');
   }
 
   function xlTable(r) {
@@ -151,7 +153,7 @@
     return `<td><button type="button" class="fin-btn" data-paymonth="${esc(e.payMonth || '')}">${esc(e.payLabel)}${e.payPending ? '（待確認）' : ''}</button></td>`;
   }
   function voucherCells(e) {
-    if (!e.docId) return `<td></td><td></td><td></td><td></td><td>${esc(e.note || '')}</td>`;
+    if (!e.docId) return `<td>${esc(e.company || '')}</td><td></td><td></td><td>${esc(e.payRecord || '')}</td><td>${esc(e.note || '')}</td>`;
     const companies = meta?.companies || [];
     const extra = e.company && !companies.some((c) => c.name === e.company) ? `<option selected>${esc(e.company)}</option>` : '';
     return `<td><select data-v="company" data-doc="${e.docId}"><option value=""></option>${extra}${companies.map((c) => `<option value="${esc(c.name)}"${c.name === e.company ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></td>
@@ -182,11 +184,11 @@
       <button class="fin-btn" id="fin-rev">更新 ${year} 營收</button><span class="fin-muted" id="fin-rev-msg">${esc(revenueLine(p))}</span></div>
       <div class="fin-scroll"><table class="fin-table"><thead><tr><th>項目</th>${p.months.map((m) => `<th>${mlabel(m)}</th>`).join('')}<th>年度總計</th></tr></thead><tbody>
       ${p.expenses.map((r) => row(r.category, r.months, r.total, '', r.category === '薪資' ? '薪資' : '')).join('')}
-      ${row('總支出', p.expenseTotal, p.expenseYear, 'sum')}${row('收入（對帳單）', p.revenue, p.revenueYear, '', '收入')}${row('其他收入', p.otherIncome, p.otherIncomeYear)}${row('收入合計', p.income, p.incomeYear, 'sum')}${row('淨利', p.profit, p.profitYear, 'profit')}
+      ${row('總支出', p.expenseTotal, p.expenseYear, 'sum')}${row('收入（對帳單）', p.revenue, p.revenueYear, '', '收入')}${(p.receiptMonths || []).length || p.receiptIncomeYear ? row('收入（點收表）', p.receiptIncome || {}, p.receiptIncomeYear || 0, '', '點收') + (p.incomeByCompany || []).map((r) => row('開票公司／' + r.company, r.months, r.total, 'sub')).join('') + (p.incomeByCustomer || []).map((r) => row('客戶／' + r.customer, r.months, r.total, 'sub')).join('') : ''}${row('其他收入', p.otherIncome, p.otherIncomeYear)}${row('收入合計', p.income, p.incomeYear, 'sum')}${row('淨利', p.profit, p.profitYear, 'profit')}
       </tbody></table></div>
-      <p class="fin-muted" style="margin-top:6px">收入取自百麒系統後台「已寄出」的對帳單（含稅應付金額），每天自動更新本月與上月；銷項發票只歸檔不計入。薪資＝人資每月實發合計（滑鼠移到 * 看人數），加上手動薪資調整。支出只計入已歸檔且勾選計入的文件和手動項目。</p>
+      <p class="fin-muted" style="margin-top:6px">收入取自百麒系統後台「已寄出」的對帳單（含稅應付金額），每天自動更新本月與上月；銷項發票只歸檔不計入。已經匯入點收表的月份改以點收表的入帳金額為收入，並依開票公司、再依客戶拆開（這兩段是同一筆收入的兩種看法，不會加兩次）；該月不再加上對帳單營收。滑鼠移到 * 可看這個月用的是哪個來源。薪資＝人資每月實發合計（滑鼠移到 * 看人數），加上手動薪資調整。支出只計入已歸檔且勾選計入的文件和手動項目。</p>
       <h2 style="font-size:17px;margin:20px 0 6px">${esc(entryMonth)} 明細</h2>
-      <p class="fin-muted">損益依憑證月整張認列，分期不拆到各付款月。付款月份點下去到付款明細。抬頭、憑證日期、發票號碼、備註改的是同一張憑證，付款明細看到的也是這一欄。「其他收入」只填對帳單以外的收入；「薪資」只填人資實發以外的調整。</p>
+      <p class="fin-muted">損益依憑證月整張認列，分期不拆到各付款月。付款月份點下去到付款明細。抬頭、憑證日期、發票號碼、備註改的是同一張憑證，付款明細看到的也是這一欄。點收表收入列在這裡時，一列一位客戶，抬頭是開票公司。「其他收入」只填點收表與對帳單以外的收入；「薪資」只填人資實發以外的調整。</p>
       <form class="fin-row" id="fin-manual"><input type="month" name="month" value="${esc(entryMonth)}" required>
         <select name="category" required>${catOptions('')}</select><input name="counterparty" placeholder="廠商" style="width:140px">
         <input name="description" placeholder="期間／備註" style="width:160px"><input name="total" type="number" step="0.01" placeholder="合計" required style="width:110px">
