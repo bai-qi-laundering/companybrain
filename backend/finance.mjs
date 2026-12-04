@@ -16,6 +16,9 @@ export const EXPENSE_CATEGORIES = ['原物料', '天然氣', '電費', '水費',
 // 營收（收入）一律取自對帳單；這裡只給「對帳單以外」的其他收入（例如廢品出售、利息、補助）手動輸入。
 export const INCOME_CATEGORIES = ['其他收入'];
 export const REVENUE_LABEL = '收入（對帳單）';
+// 歷史點收表匯入（scripts/finance-excel-receipts.mjs）。不在手動科目裡；損益表另外認列，並依開票公司拆開。
+export const RECEIPT_INCOME_CATEGORY = '收入（點收表）';
+export const RECEIPT_COMPANY_ORDER = ['百麒國際', '百麒', '百富', '日聖'];
 export const ALL_CATEGORIES = [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES];
 export const DOC_TYPES = ['進項發票', '銷項發票', '收據', '貨款明細／對帳單', '報價單', '合約', '其他'];
 // 銷項發票只歸檔、不計入：收入以對帳單為準，避免重複。
@@ -341,6 +344,7 @@ CREATE TABLE IF NOT EXISTS fin_entries (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS fin_entries_month ON fin_entries(month);
+ALTER TABLE fin_entries ADD COLUMN IF NOT EXISTS company text;
 CREATE TABLE IF NOT EXISTS fin_settings (
   key text PRIMARY KEY,
   value jsonb NOT NULL,
@@ -529,8 +533,10 @@ export function validateManualEntry(b) {
 /**
  * 依使用者原本的「年度損益表」格式：21 個支出科目 × 12 個月，含總支出、收入、淨利（預設含稅）。
  * 收入 = 百麒系統後台已寄出對帳單（revenue）＋ 手動「其他收入」（對帳單以外）。銷項發票不計，避免重複。
+ * 有點收表收入（kind=income、科目「收入（點收表）」）的月份：改以點收表入帳金額為收入，並依開票公司、客戶拆開；
+ * 該月不再加上對帳單營收（fin_revenue_months）。註記寫明這個月用的是哪個來源。
  * 薪資 = 人資 hr_salaries 當月實發合計 ＋ 手動「薪資」調整（例如預支、年終）。文件不會產生薪資項目。
- * 有匯入原 Excel（source='excel-import'）的月份：整個月只用 Excel 的數字，系統資料不計入（避免重複），並註記。
+ * 有匯入原 Excel（source='excel-import'）的月份：整個月只用 Excel 的數字，系統資料（含點收表）不計入，並註記。
  */
 export function buildPnl({year, entries, payroll = {}, revenue = {}, basis = 'total'}) {
   const months = Array.from({length: 12}, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
@@ -538,7 +544,10 @@ export function buildPnl({year, entries, payroll = {}, revenue = {}, basis = 'to
   const cell = () => Object.fromEntries(months.map((m) => [m, 0]));
   const rows = Object.fromEntries(ALL_CATEGORIES.map((c) => [c, cell()]));
   const excelMonths = new Set(entries.filter((e) => e.source === 'excel-import').map((e) => e.month));
-  const excelRevenue = cell(), ignored = cell();
+  const excelRevenue = cell(), ignored = cell(), ignoredReceipts = cell();
+  const receiptIncome = cell(), receiptCounts = cell();
+  const companyBuckets = new Map(), customerBuckets = new Map();
+  const isReceipt = (e) => e.kind === 'income' && e.category === RECEIPT_INCOME_CATEGORY;
   for (const e of entries) {
     if (!(e.month in excelRevenue)) continue;
     if (e.source === 'excel-import') {
@@ -546,7 +555,24 @@ export function buildPnl({year, entries, payroll = {}, revenue = {}, basis = 'to
       else if (rows[e.category]) rows[e.category][e.month] += Number(e.total) || 0; // Excel 只有含稅數字
       continue;
     }
-    if (excelMonths.has(e.month)) { ignored[e.month] += 1; continue; }
+    if (excelMonths.has(e.month)) {
+      ignored[e.month] += 1;
+      if (isReceipt(e)) ignoredReceipts[e.month] += 1;
+      continue;
+    }
+    if (isReceipt(e)) {
+      const v = amount(e);
+      if (Math.round(v * 100) === 0) continue;
+      receiptIncome[e.month] += v;
+      receiptCounts[e.month] += 1;
+      const co = String(e.company || '').trim() || '（未填開票公司）';
+      const cu = String(e.counterparty || '').trim() || '（未填客戶）';
+      if (!companyBuckets.has(co)) companyBuckets.set(co, cell());
+      companyBuckets.get(co)[e.month] += v;
+      if (!customerBuckets.has(cu)) customerBuckets.set(cu, cell());
+      customerBuckets.get(cu)[e.month] += v;
+      continue;
+    }
     if (!rows[e.category]) continue;
     if (e.category === '薪資' && e.source !== 'manual') continue;
     rows[e.category][e.month] += amount(e);
@@ -561,15 +587,30 @@ export function buildPnl({year, entries, payroll = {}, revenue = {}, basis = 'to
     }
   }
   const round = (v) => Math.round(v * 100) / 100;
-  const revenueRow = Object.fromEntries(months.map((m) => [m, excelMonths.has(m) ? round(excelRevenue[m]) : round(basis === 'net' ? (revenue[m]?.net || 0) : (revenue[m]?.total || 0))]));
+  const receiptMonths = months.filter((m) => receiptCounts[m] > 0);
+  const revenueRow = Object.fromEntries(months.map((m) => {
+    if (excelMonths.has(m)) return [m, round(excelRevenue[m])];
+    if (receiptCounts[m] > 0) return [m, 0];
+    return [m, round(basis === 'net' ? (revenue[m]?.net || 0) : (revenue[m]?.total || 0))];
+  }));
   for (const m of months) {
     const r = revenue[m];
     if (excelMonths.has(m)) {
       const bits = ['這個月依原 Excel 損益表（含稅）'];
       if (r?.total) bits.push(`系統對帳單 ${Number(r.total).toLocaleString()} 元未採用`);
       if (payroll[m]?.total) bits.push(`人資薪資 ${Number(payroll[m].total).toLocaleString()} 元未採用`);
-      if (ignored[m]) bits.push(`系統另有 ${ignored[m]} 筆文件／手動項目未計入`);
+      if (ignoredReceipts[m]) bits.push(`點收表 ${ignoredReceipts[m]} 筆未採用`);
+      if (ignored[m] - ignoredReceipts[m] > 0) bits.push(`系統另有 ${ignored[m] - ignoredReceipts[m]} 筆文件／手動項目未計入`);
       notes[`收入|${m}`] = bits.join('，');
+      continue;
+    }
+    if (receiptCounts[m] > 0) {
+      const bits = [`這個月依點收表入帳（${receiptCounts[m]} 筆，依開票公司拆分）`];
+      const stmt = r ? Number(basis === 'net' ? r.net : r.total) || 0 : 0;
+      bits.push(stmt ? `對帳單營收 ${stmt.toLocaleString()} 元未採用` : '未採用對帳單營收');
+      const text = bits.join('，');
+      notes[`收入|${m}`] = text;
+      notes[`點收|${m}`] = text;
       continue;
     }
     if (!r) continue;
@@ -579,9 +620,18 @@ export function buildPnl({year, entries, payroll = {}, revenue = {}, basis = 'to
     if (r.error) bits.push('最近一次更新失敗：' + r.error);
     notes[`收入|${m}`] = bits.join('，');
   }
+  const companyRank = (name) => {
+    const i = RECEIPT_COMPANY_ORDER.indexOf(name);
+    return i === -1 ? RECEIPT_COMPANY_ORDER.length : i;
+  };
+  const bucketRows = (buckets, key) => [...buckets.keys()].sort((a, b) => key === 'company' ? (companyRank(a) - companyRank(b) || a.localeCompare(b, 'zh-Hant')) : a.localeCompare(b, 'zh-Hant')).map((name) => {
+    const raw = buckets.get(name);
+    return {[key]: name, months: Object.fromEntries(months.map((m) => [m, round(raw[m])])), total: round(Object.values(raw).reduce((s, v) => s + v, 0))};
+  });
   const otherIncome = Object.fromEntries(months.map((m) => [m, round(rows['其他收入'][m])]));
   const expenseTotal = Object.fromEntries(months.map((m) => [m, round(EXPENSE_CATEGORIES.reduce((s, c) => s + rows[c][m], 0))]));
-  const income = Object.fromEntries(months.map((m) => [m, round(revenueRow[m] + otherIncome[m])]));
+  const receiptOut = Object.fromEntries(months.map((m) => [m, round(receiptIncome[m])]));
+  const income = Object.fromEntries(months.map((m) => [m, round(revenueRow[m] + receiptIncome[m] + otherIncome[m])]));
   const profit = Object.fromEntries(months.map((m) => [m, round(income[m] - expenseTotal[m])]));
   const sum = (o) => round(Object.values(o).reduce((s, v) => s + v, 0));
   return {
@@ -590,6 +640,9 @@ export function buildPnl({year, entries, payroll = {}, revenue = {}, basis = 'to
       share: Object.fromEntries(months.map((m) => [m, income[m] ? round(rows[c][m] / income[m] * 10000) / 10000 : null]))})),
     expenseTotal, expenseYear: sum(expenseTotal),
     revenue: revenueRow, revenueYear: sum(revenueRow), otherIncome, otherIncomeYear: sum(otherIncome),
+    receiptIncome: receiptOut, receiptIncomeYear: sum(receiptIncome), receiptMonths,
+    incomeByCompany: bucketRows(companyBuckets, 'company'),
+    incomeByCustomer: bucketRows(customerBuckets, 'customer'),
     income, incomeYear: sum(income), profit, profitYear: sum(profit), notes, excelMonths: [...excelMonths].sort(),
     revenueStatus: Object.fromEntries(months.filter((m) => revenue[m]).map((m) => [m, {fetchedAt: revenue[m].fetchedAt, error: revenue[m].error, cases: revenue[m].cases.length}])),
   };
@@ -597,9 +650,15 @@ export function buildPnl({year, entries, payroll = {}, revenue = {}, basis = 'to
 
 export function pnlCsv(p) {
   const head = ['項目', ...p.months.map((m) => Number(m.slice(5)) + '月'), '年度總計'];
-  const line = (label, obj, total) => [label, ...p.months.map((m) => obj[m]), total];
+  const line = (label, obj, total) => [label, ...p.months.map((m) => obj?.[m] ?? ''), total];
+  const breakdown = [];
+  if ((p.receiptMonths || []).length || p.receiptIncomeYear) {
+    breakdown.push(line('收入（點收表）', p.receiptIncome, p.receiptIncomeYear));
+    for (const r of p.incomeByCompany || []) breakdown.push(line('開票公司／' + r.company, r.months, r.total));
+    for (const r of p.incomeByCustomer || []) breakdown.push(line('客戶／' + r.customer, r.months, r.total));
+  }
   const rows = [head, ...p.expenses.map((r) => line(r.category, r.months, r.total)), line('總支出', p.expenseTotal, p.expenseYear),
-    line(REVENUE_LABEL, p.revenue, p.revenueYear), line('其他收入', p.otherIncome, p.otherIncomeYear), line('收入', p.income, p.incomeYear), line('淨利', p.profit, p.profitYear)];
+    line(REVENUE_LABEL, p.revenue, p.revenueYear), ...breakdown, line('其他收入', p.otherIncome, p.otherIncomeYear), line('收入', p.income, p.incomeYear), line('淨利', p.profit, p.profitYear)];
   return '\uFEFF' + rows.map((r) => r.map((v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\r\n') + '\r\n';
 }
 

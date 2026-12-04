@@ -18,6 +18,7 @@
 - 權限：沿用 `GOOGLE_SA_JSON_B64` 服務帳戶（companybrain-sheet@hotel-inventory-3a1ad），需在 Google Cloud 專案 hotel-inventory-3a1ad 給它 **Cloud Datastore 檢視者（roles/datastore.viewer）**。不用新金鑰或新環境變數。
 - 讀取量：一個月份查詢 ≈ 當月對帳單數（約 55–60 次讀取）。結果存 `fin_revenue_months` 快取；每天自動更新上月＋本月一次（約 120 次／天，約 3,600 次／月，遠低於每天 5 萬次免費額度）；其餘月份只在按「更新營收」時讀（全年約 660 次）。
 - 對帳單由不同集團公司開立，但損益表收入為合併數。
+- 2026-01 到 2026-09 的歷史收入改由點收表匯入（見下方）。有點收表收入的月份不再加上對帳單營收，損益表另依開票公司（百麒國際、百麒、百富、日聖等）與客戶拆開；滑鼠移到 * 可看這個月用的是哪個來源。之後的月份仍用對帳單。
 
 ## 薪資
 - 損益表「薪資」＝ `hr_salaries` 當月實發合計（由薪資試算表同步）＋手動調整；被辨識為薪資的文件只歸檔不計入。
@@ -79,14 +80,44 @@ node scripts/finance-excel-lines.mjs --rollback <批次uuid>
 - 連線用 `PGHOST` `PGPORT` `PGDATABASE` `PGUSER` `PGPASSWORD`，不讀 `.env`。
 - 若該月已經用舊的 `excel-import` 匯過彙總，明細仍可寫入，但損益表該月不會再加計（預覽會警告）。
 
-資料表遷移（可重複執行，不改既有列）會在財務功能啟動時自動跑；也可以先執行 `node scripts/migrate-finance-pay.mjs`。
+### 點收表（歷史收入，2026-01～09）
+跟上面兩個 Excel 不同：這是客人入帳，寫成收入 `kind=income`、`category=收入（點收表）`、`source=excel-receipts`，並在 `fin_entries.company` 記下開票公司。有這類收入的月份，損益表不再加上對帳單營收。
+
+```
+node scripts/finance-excel-receipts.mjs --file "點收表.xlsx=2026-01" --file "點收表2.xlsx=2026-02"
+node scripts/finance-excel-receipts.mjs --file "點收表.xlsx=2026-01" --apply
+node scripts/finance-excel-receipts.mjs --rollback <批次uuid>
+```
+
+NAS 容器（這個版本部署完成後；檔案要在已掛載的 `NAS_DIRECTORY_ROOT` 裡，容器內路徑與 NAS 相同）：
+
+```
+cd /volume1/docker/companybrain
+sudo docker compose --project-name companybrain --env-file settings.env exec -T app \
+  node finance-excel-receipts.mjs \
+  --file "/volume1/百麒/點收表.xlsx=2026-01" \
+  --file "/volume1/百麒/點收表2.xlsx=2026-02"
+```
+
+確認預覽的「帳期 × 開票公司」合計後，同一指令最後加 `--apply`。撤回把最後面的批次編號補上：`node finance-excel-receipts.mjs --rollback <批次uuid>`。
+
+- 預設 dry-run。`--apply` 才寫入。`--json` 輸出 JSON。
+- 讀工作表「月」。帳期是 `--file 路徑=YYYY-MM` 指定的月份，不是該列的入帳日。
+- 只計有入帳金額的列；金額用入帳金額（已扣減項）。同一組合併的入帳日／入帳金額，依各列含稅比例拆開。
+- 同一筆入帳出現在多份檔案（同客戶、同入帳日、同金額，例如備註寫連同 1 月／2 月一起）只計一次，再依含稅拆到各帳期。
+- 未稅／稅額＝入帳金額 ÷ 1.05。客戶名稱與名錄完全相同才寫 `org_id`，否則空白。
+- 說明格式：`帳期 YYYY-MM 點收表；入帳日 …；付款方式 …；備註 …`。票號、銀行、分行不讀、不存。
+- 可重複執行：同一批帳期內容相同就不再寫入；內容有變則覆寫這些月份的 `excel-receipts`，不動其他來源。批次記在 `fin_settings` 的 `excelReceipts:<批次>`。
+- 連線用 `PGHOST` `PGPORT` `PGDATABASE` `PGUSER` `PGPASSWORD`，不讀 `.env`。容器裡這些變數已經設好。
+
+資料表遷移（可重複執行，不改既有列）會在財務功能啟動時自動跑；也可以先執行 `node scripts/migrate-finance-pay.mjs`。`fin_entries.company` 同樣會在這時候補上。
 
 ## 資料表
-`fin_documents`（文件與辨識結果）、`fin_entries`（損益項目；文件產生或手動）、`fin_rules`（確認後學到的對象／統編／科目／付款條件）、`fin_settings`（集團公司）、`fin_revenue_months`（對帳單營收快取）、`fin_schedules`（付款排程）、`fin_payments`／`fin_payment_alloc`（付款記錄）、`fin_org_remit`（廠商預設付款條件與匯款；帳號加密）。
+`fin_documents`（文件與辨識結果）、`fin_entries`（損益項目；文件產生、手動或點收表。`company` 是開票公司）、`fin_rules`（確認後學到的對象／統編／科目／付款條件）、`fin_settings`（集團公司；點收表批次在 `excelReceipts:<批次>`）、`fin_revenue_months`（對帳單營收快取）、`fin_schedules`（付款排程）、`fin_payments`／`fin_payment_alloc`（付款記錄）、`fin_org_remit`（廠商預設付款條件與匯款；帳號加密）。
 
 ## 部署注意
 - NAS 自動部署器只複製 `FILES` 清單內的檔案，且不會更新自己。這個 PR 已把 finance 檔案加入清單，但 NAS 上那份 `scripts/nas-auto-deploy.py` 要手動更新一次；否則合併後自動部署會因 Dockerfile 找不到 finance 檔案而建置失敗並回滾（舊版照常運作）。
-- 新檔案 `finance-revenue.mjs`、`finance-import.mjs`、`finance-pay.mjs`、`finance-lines.mjs`、`finance-excel/pnl_import.py`、`finance-excel/lines_import.py`、修改的 `google-sa.mjs`、`hr-sheet-sync.mjs` 要手動複製一次（`hr-*` 不在自動部署清單）。明細匯入腳本 `scripts/finance-excel-lines.mjs` 在本機對資料庫執行，不進自動部署。
+- 新檔案 `finance-revenue.mjs`、`finance-import.mjs`、`finance-pay.mjs`、`finance-lines.mjs`、`finance-receipts.mjs`、`finance-excel/pnl_import.py`、`finance-excel/lines_import.py`、`finance-excel/receipts_import.py`、修改的 `google-sa.mjs`、`hr-sheet-sync.mjs` 要手動複製一次（`hr-*` 不在自動部署清單）。明細匯入腳本 `scripts/finance-excel-lines.mjs` 在本機對資料庫執行，不進自動部署。點收表腳本會打進 app 映像（`node finance-excel-receipts.mjs`），也在自動部署清單裡。
 - `HR_SHEET_SYNC_MINUTES` 預設改為 10，NAS compose.yaml 需同步。
 - 新環境變數（選填）：`FINANCE_FIRESTORE_PROJECT`（預設 hotel-inventory-3a1ad）、`FINANCE_COMPANY_TAX_IDS`（逗號分隔，預設 96842769）、`FINANCE_AUTO_CONFIDENCE`。compose.yaml 已加，NAS 的 compose.yaml 需手動同步。
 - 需要 `NAS_DIRECTORY_ROOT` 已掛載（compose.directory-docs.yaml）。
