@@ -11,17 +11,17 @@ import {
   saveToInbox, fileDocument, normalizeDate, normalizeMonth, AUTO_CONFIDENCE, DOC_TYPES, EXPENSE_CATEGORIES, INCOME_CATEGORIES, INBOX_FOLDER,
 } from './finance.mjs';
 import {editedFields, processDocument} from './finance-routes.mjs';
-import {syncSchedules, savePayTermsOnly} from './finance-pay.mjs';
+import {syncSchedules, savePayTermsOnly, saveRemit} from './finance-pay.mjs';
 import {safeJoinRoot, orgDirectoryKind, resolveEntityFolder} from './directory-docs.mjs';
 import {saveUpload, fileId} from './hr-docs.mjs';
-import {runAfterUpload} from './hr-ocr.mjs';
+import {runAfterUpload, extractFromFile} from './hr-ocr.mjs';
 import {hasPiiKey} from './hr-crypto.mjs';
 import {compareSalaryRows, applySalaryImport} from './hr-salary-import.mjs';
 import {createResignationSheet} from './inbox-resign.mjs';
 import {
   InboxStore, INBOX_TYPES, HR_TYPE_CATEGORY, PII_TYPES, SALARY_COMPANIES, DEFAULT_SALARY_COMPANY, PURGE_DAYS, CARD_TYPE,
   routeOf, classifyInbox, withTemp, cardFields, personFields, employeeList, fileCard, cleanContact, writeUnique, salaryDest,
-  readSheetValues, detectSalary, hrMime, lastMonth,
+  readSheetValues, detectSalary, hrMime, lastMonth, enrichPassbookFields, remitPatchFromPassbook,
 } from './inbox.mjs';
 
 const send = (req, res, status, body) => sendJson(res, status, body, req);
@@ -75,11 +75,30 @@ async function clearStaging({inbox, doc}) {
 
 function personQuestions(f, raw) {
   const q = ['個人文件一律要你確認後才歸檔'];
-  if (f.docType === '離職單' && !f.departureDate) q.push('看不出離職日，請填寫');
-  if (f.employeeMatch === 'ambiguous') q.push('同名員工不只一位，請選擇');
-  else if (!f.employeeId && f.docType !== '薪資檔') q.push('對不到員工，請選擇是誰的文件');
+  if (f.docType === '存摺') {
+    if (f.suggestedEmployeeId && f.suggestedOrgId) q.push('員工與廠商都有可能對上，請選擇要歸到哪一邊');
+    else if (f.employeeMatch === 'ambiguous') q.push('同名員工不只一位，請選擇；若是廠商存摺請改選廠商');
+    else if (f.vendorMatch === 'ambiguous') q.push('對到的廠商不只一家，請選擇');
+    else if (f.party === 'vendor' && f.orgName) q.push(`戶名對到廠商「${f.orgName}」，請確認；不對可以直接改選`);
+    else if (f.party === 'employee' && f.employeeId) q.push('對到員工，請確認；若是廠商存摺請改選廠商');
+    else q.push('對不到員工或廠商，請選擇要歸到誰');
+  } else {
+    if (f.docType === '離職單' && !f.departureDate) q.push('看不出離職日，請填寫');
+    if (f.employeeMatch === 'ambiguous') q.push('同名員工不只一位，請選擇');
+    else if (!f.employeeId && f.docType !== '薪資檔') q.push('對不到員工，請選擇是誰的文件');
+  }
   for (const u of (raw?.uncertainties || []).slice(0, 4)) q.push(String(u).slice(0, 160));
   return q;
+}
+
+async function personalFields({raw, route, buf, filename, employees, organizations, rules, config, extract, salary}) {
+  if (raw?.docType === '存摺') {
+    const {fields} = await enrichPassbookFields({buf, filename, raw, employees, organizations, rules, config, extract});
+    return fields;
+  }
+  let fields = personFields(raw, employees, organizations, rules);
+  if (route === 'salary') fields = {...fields, months: salary?.months || [], salaryRows: salary?.rows?.length || 0, month: salary?.months?.at(-1) || lastMonth(), company: DEFAULT_SALARY_COMPANY};
+  return fields;
 }
 
 async function listMeta({store, fin, inbox, hr, classify, config}) {
@@ -99,7 +118,7 @@ async function listMeta({store, fin, inbox, hr, classify, config}) {
 }
 
 /** 一份檔案：去重 → 辨識 → 個資加密暫存／財務照舊處理／名片完全相符才自動歸檔。 */
-async function intake({part, store, fin, inbox, hr, config, classify, actor, organizations, companies, employees}) {
+async function intake({part, store, fin, inbox, hr, config, classify, extract, actor, organizations, companies, employees}) {
   const hash = sha256(part.body);
   const existing = await fin.bySha(hash);
   if (existing) return {...publicDoc(existing), duplicate: true};
@@ -123,8 +142,7 @@ async function intake({part, store, fin, inbox, hr, config, classify, actor, org
       await fin.update(id, {status: 'error', error: error?.status ? error.message : '辨識失敗', questions: ['AI 沒辦法辨識這份文件，請選擇文件種類或稍後重新辨識']});
     } else {
       const raw = result.raw;
-      let fields = personFields(raw, employees);
-      if (route === 'salary') fields = {...fields, months: result.salary?.months || [], salaryRows: result.salary?.rows?.length || 0, month: result.salary?.months?.at(-1) || lastMonth(), company: DEFAULT_SALARY_COMPANY};
+      const fields = await personalFields({raw, route, buf: part.body, filename: part.filename, employees, organizations, rules, config, extract, salary: result.salary});
       await fin.update(id, {status: 'needs_review', ai: {docType: raw.docType, confidence: raw.confidence ?? null}, fields, questions: personQuestions(fields, raw), confidence: raw.confidence ?? null, error: null});
     }
     await inbox.audit(id, 'upload', actor, `${docType || '未辨識'}（加密暫存）`);
@@ -206,7 +224,7 @@ export async function handleInbox(req, res, {store, hr, session, method, path: p
     const results = [];
     for (const part of parts) {
       try {
-        results.push(await intake({part, store, fin, inbox, hr, config, classify, actor, organizations, companies, employees}));
+        results.push(await intake({part, store, fin, inbox, hr, config, classify, extract, actor, organizations, companies, employees}));
       } catch (e) {
         if (!e?.status || parts.length === 1) throw e;
         results.push({originalName: part.filename, status: 'rejected', error: e.message});
@@ -285,8 +303,7 @@ export async function handleInbox(req, res, {store, hr, session, method, path: p
         await inbox.putBlob(doc.id, buf);
         if (doc.stored_path && isStaging(doc.stored_path)) { const abs = safeJoinRoot(financeRoot(), doc.stored_path); if (abs) await unlink(abs).catch(() => {}); await fin.update(doc.id, {stored_path: ''}); }
       }
-      let fields = personFields(result.raw, await employeeList(hr));
-      if (route === 'salary') fields = {...fields, months: result.salary?.months || [], salaryRows: result.salary?.rows?.length || 0, month: result.salary?.months?.at(-1) || lastMonth(), company: DEFAULT_SALARY_COMPANY};
+      const fields = await personalFields({raw: result.raw, route, buf, filename: doc.original_name, employees: await employeeList(hr), organizations, rules: await fin.rules(), config, extract, salary: result.salary});
       await fin.update(doc.id, {status: 'needs_review', fields, questions: personQuestions(fields, result.raw), confidence: result.raw.confidence ?? null, error: null});
       await inbox.setDoc(doc.id, {route, pii: true});
     } else if (route === 'card') {
@@ -311,6 +328,7 @@ export async function handleInbox(req, res, {store, hr, session, method, path: p
     let out;
     if (route === 'finance') out = await confirmFinance({store, fin, inbox, doc, body: {...body, docType}, actor});
     else if (route === 'card') out = await confirmCard({store, fin, inbox, doc, body, actor});
+    else if (route === 'hr' && docType === '存摺' && filingVendorPassbook(body)) out = await confirmVendorPassbook({store, fin, inbox, doc, body, config, extract, actor});
     else {
       if (!hr) throw new AppError(503, '人資模組尚未啟用');
       if (route === 'hr') out = await confirmHr({fin, inbox, doc, body, docType, hr, config, extract, actor});
@@ -356,6 +374,53 @@ async function confirmCard({store, fin, inbox, doc, body, actor}) {
   await fin.update(doc.id, {status: 'filed', fields, stored_path: r.storedPath, questions: [], filed_at: new Date().toISOString(), error: null});
   await inbox.setDoc(doc.id, {route: 'card', pii: false, target: {type: 'card', orgId: org.id, orgName: org.name, contactAdded: r.contactAdded, storedPath: r.storedPath, newOrg: !body.orgId}});
   return {result: {orgId: org.id, orgName: org.name, contactAdded: r.contactAdded, storedPath: r.storedPath}, auditNote: org.name};
+}
+
+function filingVendorPassbook(body) {
+  if (body?.party === 'employee') return false;
+  if (body?.party === 'vendor') return true;
+  return Boolean(body?.orgId) && !body?.employeeId;
+}
+
+async function confirmVendorPassbook({store, fin, inbox, doc, body, config, extract, actor}) {
+  const orgId = String(body.orgId || '').trim();
+  if (!orgId) throw new AppError(400, '請選擇廠商');
+  const state = await store.read();
+  const org = (state.organizations || []).find((o) => o.id === orgId);
+  if (!org) throw new AppError(400, '找不到這個廠商');
+  if (orgDirectoryKind(org) !== 'vendors') throw new AppError(400, '請選擇廠商');
+  const buf = await docBuffer(inbox, doc);
+  let extracted = null;
+  try { extracted = await withTemp(buf, doc.original_name, (tmp) => extractFromFile({absPath: tmp, category: 'bank', filename: doc.original_name, config, extract})); }
+  catch { extracted = null; }
+  const patch = remitPatchFromPassbook({body, extracted});
+  let remitUpdated = false;
+  let remitError = '';
+  if (Object.keys(patch).length) {
+    try {
+      await saveRemit(fin.pool, org.id, patch, actor);
+      remitUpdated = true;
+    } catch (e) {
+      remitError = e?.status ? e.message : '匯款資料未能寫入';
+    }
+  }
+  const entity = await resolveEntityFolder({store, kind: 'vendors', entityId: org.id, entityName: org.name, create: true});
+  const storedPath = await writeUnique(entity.relativePath, doc.original_name, buf);
+  await clearStaging({inbox, doc});
+  const fields = {...(doc.fields || {}), docType: '存摺', party: 'vendor', orgId: org.id, orgName: org.name, employeeId: null,
+    bank: patch.bank || doc.fields?.bank || '', branch: patch.branch || doc.fields?.branch || '', accountName: patch.accountName || doc.fields?.accountName || ''};
+  delete fields.account;
+  if (patch.account) {
+    const tail = String(patch.account).replace(/\D/g, '').slice(-4);
+    fields.accountLast4 = tail;
+    fields.accountMasked = tail ? '••••' + tail : '';
+  }
+  const questions = [];
+  if (!remitUpdated) questions.push(remitError || '檔案已放進廠商資料夾。沒有辨識到可寫入的匯款資料，請到廠商頁補上。');
+  await fin.update(doc.id, {status: 'filed', fields, stored_path: storedPath, questions, filed_at: new Date().toISOString(), error: null});
+  const target = {type: 'vendor-bank', orgId: org.id, orgName: org.name, storedPath, displayPath: entity.displayPath, remitUpdated};
+  await inbox.setDoc(doc.id, {route: 'hr', pii: false, target});
+  return {result: target, auditNote: `廠商 ${org.id}`};
 }
 
 async function confirmHr({fin, inbox, doc, body, docType, hr, config, extract, actor}) {

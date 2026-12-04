@@ -9,7 +9,8 @@ import {Store} from '../backend/store.mjs';
 import {HrStore} from '../backend/hr-store.mjs';
 import {createHandler} from '../backend/app.mjs';
 import {openPglite} from '../scripts/pglite-pool.mjs';
-import {InboxStore, routeOf, suggestEmployee, mergeContact, cleanContact, detectSalary, encryptBlob, decryptBlob, INBOX_TYPES} from '../backend/inbox.mjs';
+import {InboxStore, routeOf, suggestEmployee, suggestPassbookParty, passbookPreview, mergeContact, cleanContact, detectSalary, encryptBlob, decryptBlob, INBOX_TYPES} from '../backend/inbox.mjs';
+import {decryptSecret} from '../backend/hr-crypto.mjs';
 import {createResignationSheet, locateDeparture} from '../backend/inbox-resign.mjs';
 import {orgDirectoryKind, CLIENT_KINDS} from '../backend/directory-docs.mjs';
 import {syncLinkedFolderKinds, applyOrgKindFixes, ORG_KIND_FIXES} from '../backend/directory-migrate.mjs';
@@ -45,7 +46,7 @@ async function walk(dir) {
   return out;
 }
 
-async function start({answers = {}, sheet = null, piiKey = KEY} = {}) {
+async function start({answers = {}, sheet = null, piiKey = KEY, extract = null} = {}) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'inbox-'));
   const share = path.join(tmp, '百麒');
   const env = {
@@ -72,8 +73,8 @@ async function start({answers = {}, sheet = null, piiKey = KEY} = {}) {
     if (!a) throw new Error('unexpected classify ' + filename);
     return {...blank, ...a};
   };
-  const extract = async ({category}) => category === 'bank' ? {bankCode: '004', branch: '台銀', account: '12345678901234', accountName: '陳志明', warnings: []} : {nationalId: null, name: '陳志明', birthDate: null, warnings: []};
-  const server = http.createServer(createHandler({store, hr, config: {origin, secure: false, key: '', model: 'm'}, htmlPath: path.join(root, 'index.html'), publicDir: path.join(root, 'public'), classifyFinance: classify, extract, inboxSheet: sheet ? sheet(hr) : null}));
+  const extractImpl = extract || (async ({category}) => category === 'bank' ? {bankCode: '004', branch: '台銀', account: '12345678901234', accountName: '陳志明', warnings: []} : {nationalId: null, name: '陳志明', birthDate: null, warnings: []});
+  const server = http.createServer(createHandler({store, hr, config: {origin, secure: false, key: '', model: 'm'}, htmlPath: path.join(root, 'index.html'), publicDir: path.join(root, 'public'), classifyFinance: classify, extract: extractImpl, inboxSheet: sheet ? sheet(hr) : null}));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + server.address().port;
   let cookie = '', csrf = '';
@@ -115,6 +116,30 @@ test('pure helpers: routes, employee match, contact merge, salary detection, blo
   assert.deepEqual(suggestEmployee(emps, {personName: '王小明'}), {employeeId: 'A1', how: 'name'});
   assert.equal(suggestEmployee(emps, {personName: '李四'}).how, 'ambiguous');
   assert.equal(suggestEmployee(emps, {personName: '王小'}).employeeId, null);
+  const vendors = [{id: 'v1', name: '永福化工', kind: '原料商', aliases: ['永福']}, {id: 'v2', name: '日澤', kind: '設備商', aliases: []}];
+  const rules = [{name: '永福化工股份有限公司', tax_id: '12345678', org_id: 'v1'}];
+  const byTitle = suggestPassbookParty({employees: emps, organizations: vendors, rules}, {personName: '永福化工股份有限公司', accountName: '永福化工股份有限公司'});
+  assert.equal(byTitle.party, 'vendor');
+  assert.equal(byTitle.orgId, 'v1');
+  assert.equal(byTitle.vendorMatch, 'name');
+  const byTax = suggestPassbookParty({employees: emps, organizations: vendors, rules}, {counterpartyTaxId: '12345678', personName: '看不懂的戶名'});
+  assert.equal(byTax.party, 'vendor');
+  assert.equal(byTax.vendorMatch, 'taxId');
+  const byAlias = suggestPassbookParty({employees: [], organizations: vendors}, {accountName: '永福'});
+  assert.equal(byAlias.party, 'vendor');
+  assert.equal(byAlias.orgId, 'v1');
+  const both = suggestPassbookParty({employees: emps, organizations: [{id: 'v3', name: '王小明', kind: '原料商'}]}, {personName: '王小明'});
+  assert.equal(both.party, null);
+  assert.equal(both.partyAmbiguous, true);
+  assert.equal(both.suggestedEmployeeId, 'A1');
+  assert.equal(both.suggestedOrgId, 'v3');
+  const staff = suggestPassbookParty({employees: emps, organizations: vendors}, {personName: '王小明'});
+  assert.equal(staff.party, 'employee');
+  assert.equal(staff.employeeId, 'A1');
+  const preview = passbookPreview({bankCode: '812', branch: '信義', account: '998877665544', accountName: '永福化工股份有限公司'});
+  assert.equal(preview.accountMasked, '••••5544');
+  assert.equal(preview.account, undefined);
+  assert.equal(JSON.stringify(preview).includes('998877665544'), false);
   const c = cleanContact({name: '張三', title: '業務', phones: ['0912-345-678'], email: 'a@b.tw'});
   assert.equal(mergeContact('尚未提供', c).contact, '張三（業務） 0912-345-678 a@b.tw');
   assert.equal(mergeContact('王小姐 0912345678', c).added, false, 'same phone is not added twice');
@@ -157,6 +182,9 @@ test('PII is staged encrypted (never on the NAS) and always asks; confirm files 
     assert.equal(id.route, 'hr');
     assert.equal(id.fields.employeeId, 'EMP-014');
     assert.equal(arc.fields.employeeId, null);
+    assert.equal(bank.fields.party, 'employee');
+    assert.equal(bank.fields.employeeId, 'EMP-014');
+    assert.equal(JSON.stringify(bank.fields).includes('12345678901234'), false, 'full account stays out of inbox fields');
     // 沒有任何檔案寫到 NAS；資料庫裡只有加密內容
     assert.equal((await walk(ctx.share)).length, 0, 'nothing written to the NAS before confirm');
     const blobs = (await ctx.pool.query('SELECT enc FROM inbox_pii_blobs')).rows;
@@ -189,6 +217,7 @@ test('PII is staged encrypted (never on the NAS) and always asks; confirm files 
     assert.ok(b.result.ocrReviewId, 'bank OCR review created for the existing confirm flow');
     const review = (await ctx.pool.query('SELECT status FROM hr_ocr_reviews WHERE id=$1', [b.result.ocrReviewId])).rows[0];
     assert.equal(review.status, 'pending');
+    assert.equal((await ctx.pool.query('SELECT count(*)::int AS n FROM fin_org_remit')).rows[0].n, 0, 'employee passbook does not write vendor remit');
 
     // 不要的個資：刪掉暫存
     const ig = await (await ctx.api(`/api/inbox/${arc.id}/ignore`, 'POST', {})).json();
@@ -204,6 +233,68 @@ test('PII is staged encrypted (never on the NAS) and always asks; confirm files 
     // 同一個檔案再上傳 → 重複
     const dup = await ctx.up(['id-again.jpg', SECRET]);
     assert.equal(dup.body.documents[0].duplicate, true);
+  } finally { await ctx.stop(); }
+});
+
+test('vendor passbook files into that vendor folder and updates encrypted remit', async () => {
+  const ACCOUNT = '998877665544';
+  const ctx = await start({
+    answers: {
+      'vendor-bank.jpg': {docType: '存摺', personName: '永福化工股份有限公司', counterpartyName: '永福化工股份有限公司', confidence: 0.9},
+      'maybe-staff.jpg': {docType: '存摺', personName: '陳志明', confidence: 0.9},
+    },
+    extract: async ({category}) => (category === 'bank' ? {bankCode: '812', branch: '信義分行', account: ACCOUNT, accountName: '永福化工股份有限公司', warnings: []} : {}),
+  });
+  try {
+    assert.equal((await ctx.api(`/api/finance/orgs/${VENDOR}/remit`, 'PUT', {payTerms: '月結', bank: '舊銀行'})).status, 200);
+    const up = await ctx.up(['vendor-bank.jpg', 'vendor-passbook-bytes']);
+    assert.equal(up.status, 200, JSON.stringify(up.body));
+    const doc = up.body.documents[0];
+    assert.equal(doc.fields.party, 'vendor');
+    assert.equal(doc.fields.orgId, VENDOR);
+    assert.equal(doc.fields.accountMasked, '••••5544');
+    assert.equal(JSON.stringify(doc).includes(ACCOUNT), false);
+    const ok = await ctx.api(`/api/inbox/${doc.id}/confirm`, 'POST', {docType: '存摺', party: 'vendor', orgId: VENDOR, accountName: '永福化工股份有限公司'});
+    assert.equal(ok.status, 200, await ok.clone().text());
+    const done = await ok.json();
+    assert.equal(done.result.type, 'vendor-bank');
+    assert.equal(done.result.remitUpdated, true);
+    assert.match(done.result.storedPath, new RegExp(`廠商/${VENDOR}_永福化工/`));
+    const files = (await walk(ctx.share)).filter((p) => p.includes('永福化工'));
+    assert.equal(files.length, 1);
+    assert.equal(await readFile(files[0], 'utf8'), 'vendor-passbook-bytes');
+    assert.equal((await walk(process.env.NAS_BANK_PATH)).length, 0);
+    const masked = await (await ctx.api(`/api/finance/orgs/${VENDOR}/remit`)).json();
+    assert.equal(masked.account, '');
+    assert.equal(masked.accountMasked, '••••5544');
+    assert.equal(masked.bank, '812');
+    assert.equal(masked.branch, '信義分行');
+    assert.equal(masked.accountName, '永福化工股份有限公司');
+    assert.equal(masked.payTerms, '月結');
+    const full = await (await ctx.api(`/api/finance/orgs/${VENDOR}/remit?reveal=1`)).json();
+    assert.equal(full.account, ACCOUNT);
+    const stored = (await ctx.pool.query('SELECT account_enc FROM fin_org_remit WHERE org_id=$1', [VENDOR])).rows[0];
+    assert.notEqual(stored.account_enc, ACCOUNT);
+    assert.equal(decryptSecret(stored.account_enc), ACCOUNT);
+    const listed = await (await ctx.api(`/api/directory/vendors/${VENDOR}/documents`)).json();
+    assert.ok(listed.files.some((f) => f.name === 'vendor-bank.jpg'));
+    const audit = await (await ctx.api('/api/inbox/audit')).json();
+    assert.equal(JSON.stringify(audit).includes(ACCOUNT), false);
+
+    const mixed = await ctx.up(['maybe-staff.jpg', 'staff-bytes']);
+    const mixedDoc = mixed.body.documents[0];
+    assert.equal(mixedDoc.fields.party, null);
+    assert.equal(mixedDoc.fields.partyAmbiguous, true);
+    assert.equal(mixedDoc.fields.suggestedEmployeeId, 'EMP-014');
+    assert.equal(mixedDoc.fields.suggestedOrgId, VENDOR);
+    const asEmployee = await ctx.api(`/api/inbox/${mixedDoc.id}/confirm`, 'POST', {docType: '存摺', party: 'employee', employeeId: 'EMP-014'});
+    assert.equal(asEmployee.status, 200, await asEmployee.clone().text());
+    const empFiled = await asEmployee.json();
+    assert.equal(empFiled.result.category, 'bank');
+    assert.equal(empFiled.result.employeeId, 'EMP-014');
+    const bankFiles = await walk(process.env.NAS_BANK_PATH);
+    assert.equal(bankFiles.length, 1);
+    assert.match(path.basename(bankFiles[0]), /^EMP-014_陳志明_存摺_/);
   } finally { await ctx.stop(); }
 });
 

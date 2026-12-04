@@ -105,6 +105,34 @@ test('對象名錄 is hidden from the sidebar; 內部 and unknown kinds stay und
  assert.equal(run('selected'),'dashin');
 });
 
+test('vendor overview shows that vendor folder and an upload control next to remit', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  assert(html.includes('廠商資料夾'));
+  assert(html.includes('directory-doc-drop'));
+  assert(html.includes("isVendorOrg(o)?directoryDocsShell(o):''"));
+  const c = sandbox(true);
+  await new Promise((r) => setTimeout(r, 0));
+  vm.runInContext("organizations=organizations.concat([{id:'equipment',name:'青禾設備',kind:'設備商',mark:'青',en:'',contact:'',role:'',manager:'',contract:'',memo:'',prices:[]},{id:'nikko',name:'日航',kind:'飯店',mark:'日',en:'',contact:'',role:'',manager:'',contract:'',memo:'',prices:[]}]); selected='equipment'; view='vendors'; tab='總覽'; render()", c.context);
+  const page = c.$('#content').innerHTML;
+  assert(page.includes('廠商資料夾'));
+  assert(page.includes('id="directory-doc-input"'));
+  assert(page.includes('id="directory-doc-drop"'));
+  assert(page.includes('id="fin-org-pay"'));
+  assert(page.includes('data-org="equipment"'));
+  vm.runInContext("tab='文件'; render()", c.context);
+  assert(c.$('#content').innerHTML.includes('廠商資料夾'));
+  vm.runInContext("selected='nikko'; view='clients'; tab='總覽'; render()", c.context);
+  assert(!c.$('#content').innerHTML.includes('id="directory-doc-drop"'));
+});
+
+test('inbox passbook review can switch between employee and vendor', async () => {
+  const js = await readFile(new URL('../public/inbox-app.js', import.meta.url), 'utf8');
+  assert(js.includes('name="party" value="employee"'));
+  assert(js.includes('name="party" value="vendor"'));
+  assert(js.includes('請選擇要歸到員工或廠商'));
+  assert(js.includes("party: 'vendor'"));
+});
+
 test('header search for 天車 shows 永隆五金 with a highlighted record snippet',async()=>{
  const c=sandbox(false);
  const run=code=>vm.runInContext(code,c.context);
