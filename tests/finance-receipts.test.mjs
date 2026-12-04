@@ -217,6 +217,53 @@ test('損益 API 與 CSV 採用點收表，明細回傳開票公司', async () =
   }
 });
 
+test('GET /api/finance/entries?orgId 只回該對象，年月篩選仍可用', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'finorg-'));
+  process.env.NAS_DIRECTORY_ROOT = tmp;
+  const {db, pool} = openPglite();
+  const store = new Store(pool);
+  await store.init('admin1', 'abcdefghijklmnop');
+  const server = http.createServer(createHandler({store, config: {origin, secure: false, key: '', model: 'm'}, htmlPath: path.join(root, 'index.html'), publicDir: path.join(root, 'public')}));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = 'http://127.0.0.1:' + server.address().port;
+  try {
+    const fin = new FinanceStore(pool);
+    await fin.ensure();
+    await pool.query(`INSERT INTO fin_entries(id,month,kind,category,counterparty,org_id,company,description,net,tax,total,source,created_by) VALUES
+      ('ia','2026-01','income','收入（點收表）','甲飯店','hotel-a','百麒','帳期 2026-01 點收表；入帳日 2026-02-15；付款方式 匯款；備註 元月',1000,50,1050,'excel-receipts','t'),
+      ('ib','2026-03','income','收入（點收表）','甲飯店','hotel-a','日聖','帳期 2026-03 點收表；入帳日 2026-04-02；付款方式 現金；備註 尾款',200,10,210,'excel-receipts','t'),
+      ('ic','2025-12','income','收入（點收表）','甲飯店','hotel-a','百富','帳期 2025-12 點收表；入帳日 2026-01-05；付款方式 支票；備註 舊帳',100,5,105,'excel-receipts','t'),
+      ('ib2','2026-01','income','收入（點收表）','乙飯店','hotel-b','百麒','帳期 2026-01 點收表；入帳日 2026-02-01；付款方式 匯款；備註 乙',300,15,315,'excel-receipts','t'),
+      ('iexp','2026-01','expense','電費','台電','hotel-a',NULL,'電費',80,0,80,'manual','t')`);
+    assert.equal((await fetch(url + '/api/finance/entries?orgId=hotel-a')).status, 401);
+    const login = await fetch(url + '/api/login', {method: 'POST', headers: {Origin: origin, 'content-type': 'application/json'}, body: JSON.stringify({username: 'admin1', password: 'abcdefghijklmnop'})});
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const csrf = (await login.json()).csrf;
+    const api = (p) => fetch(url + p, {headers: {Origin: origin, Cookie: cookie, 'x-csrf-token': csrf}});
+    const ids = async (p) => (await (await api(p)).json()).entries.map((e) => e.id).sort();
+    assert.deepEqual(await ids('/api/finance/entries?orgId=hotel-a'), ['ia', 'ib', 'ic', 'iexp']);
+    const one = (await (await api('/api/finance/entries?orgId=hotel-a&month=2026-01')).json()).entries.find((e) => e.id === 'ia');
+    assert.equal(one.orgId, 'hotel-a');
+    assert.equal(one.company, '百麒');
+    assert.equal(one.total, 1050);
+    assert.equal(one.kind, 'income');
+    assert.match(one.description, /入帳日 2026-02-15；付款方式 匯款；備註 元月/);
+    assert.deepEqual(await ids('/api/finance/entries?orgId=hotel-a&month=2026-01'), ['ia', 'iexp']);
+    assert.deepEqual(await ids('/api/finance/entries?orgId=hotel-a&year=2026'), ['ia', 'ib', 'iexp']);
+    assert.deepEqual(await ids('/api/finance/entries?orgId=hotel-a&year=2026&month=2026-03'), ['ib']);
+    assert.deepEqual(await ids('/api/finance/entries?month=2026-01'), ['ia', 'ib2', 'iexp']);
+    assert.deepEqual(await ids('/api/finance/entries?year=2025'), ['ic']);
+    assert.deepEqual(await ids('/api/finance/entries?orgId=nobody'), []);
+    assert.equal((await api('/api/finance/entries?orgId=')).status, 400);
+    assert.equal((await api('/api/finance/entries?orgId=' + 'x'.repeat(101))).status, 400);
+    assert.equal(JSON.stringify(await (await api('/api/finance/entries?orgId=hotel-a')).json()).includes('CK-SECRET'), false);
+  } finally {
+    await new Promise((r) => server.close(r));
+    await db.close();
+    await rm(tmp, {recursive: true, force: true});
+  }
+});
+
 test('點收表 xlsx：合併儲存格拆開，票號銀行分行不會讀出來', {skip: openpyxl.status !== 0 && 'python3/openpyxl not installed'}, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'xlrec-'));
   const file = path.join(dir, 'receipts.xlsx');

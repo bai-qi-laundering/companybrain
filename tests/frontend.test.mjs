@@ -219,6 +219,82 @@ test('clicks inside vendor payment terms do not rebuild the form', async () => {
   assert.equal(vm.runInContext('selected', c.context), 'equipment');
 });
 
+test('customer org detail has an 帳務 tab and vendor remit panel stays', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /client-fin-cards/);
+  assert.match(html, /@media\(max-width:760px\)\{\.client-fin-tablewrap\{display:none\}/);
+  const c = sandbox(true);
+  await new Promise((r) => setTimeout(r, 0));
+  const run = (code) => vm.runInContext(code, c.context);
+  run(`organizations=organizations.concat([
+    {id:'equipment',name:'青禾設備',kind:'設備商',mark:'青',en:'',contact:'',role:'',manager:'',contract:'',memo:'',prices:[]},
+    {id:'nikko',name:'日航',kind:'飯店',mark:'日',en:'',contact:'林小姐',role:'採購',manager:'',contract:'',memo:'',prices:[]}
+  ])`);
+  run("selected='equipment'; view='vendors'; tab='總覽'; render()");
+  const vendor = c.$('#content').innerHTML;
+  assert.match(vendor, /id="fin-org-pay"/);
+  assert.match(vendor, /data-org="equipment"/);
+  assert.doesNotMatch(vendor, /data-tab="帳務"/);
+  assert.doesNotMatch(vendor, /id="client-finance"/);
+  run("selected='nikko'; view='clients'; tab='總覽'; render()");
+  const overview = c.$('#content').innerHTML;
+  assert.match(overview, /data-tab="帳務"/);
+  assert.doesNotMatch(overview, /id="fin-org-pay"/);
+  assert.doesNotMatch(overview, /id="client-finance"/);
+  run("tab='帳務'; render()");
+  const page = c.$('#content').innerHTML;
+  assert.match(page, /data-tab="帳務"[^>]*class="active"|class="active"[^>]*data-tab="帳務"/);
+  assert.match(page, /id="client-finance"/);
+  assert.match(page, /data-org="nikko"/);
+  assert.match(page, /入帳載入中/);
+  assert.doesNotMatch(page, /id="fin-org-pay"/);
+  const filled = run(`clientFinanceHTML([
+    {id:'1', month:'2026-03', kind:'income', category:'收入（點收表）', company:'日聖', total:210, description:'帳期 2026-03 點收表；入帳日 2026-04-02；付款方式 現金；備註 尾款'},
+    {id:'2', month:'2026-01', kind:'income', category:'收入（點收表）', company:'百麒', total:1050, description:'帳期 2026-01 點收表；入帳日 2026-02-15；付款方式 匯款；備註 元月<script>'},
+    {id:'3', month:'2025-12', kind:'income', category:'收入（點收表）', company:'百富', total:80, description:'帳期 2025-12 點收表；入帳日 2026-01-05；付款方式 支票；備註 舊帳'},
+    {id:'4', month:'2026-01', kind:'expense', category:'電費', total:9999, description:'不該出現'}
+  ])`);
+  for (const label of ['帳期月份', '入帳日', '入帳金額', '開票公司', '付款方式', '備註', '年度合計']) assert.match(filled, new RegExp(label));
+  assert.match(filled, /2026-02-15/);
+  assert.match(filled, /匯款/);
+  assert.match(filled, /百麒/);
+  assert.match(filled, /日聖/);
+  assert.match(filled, /現金/);
+  assert.match(filled, /支票/);
+  assert.match(filled, /舊帳/);
+  assert.match(filled, /data-year="2026"/);
+  assert.match(filled, /data-year="2025"/);
+  assert.ok(filled.indexOf('data-year="2026"') < filled.indexOf('data-year="2025"'));
+  assert.ok(filled.indexOf('>2026-01<') < filled.indexOf('>2026-03<'));
+  assert.match(filled, new RegExp(run('money(1260)').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(filled, new RegExp(run('money(80)').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(filled, /9999/);
+  assert.doesNotMatch(filled, /不該出現/);
+  assert.match(filled, /元月&lt;script&gt;/);
+  assert.doesNotMatch(filled, /<script>/);
+  assert.match(run('clientFinanceHTML([])'), /這家客人還沒有入帳紀錄/);
+  assert.match(run('clientFinanceHTML([{kind:"expense",month:"2026-01",total:1}])'), /這家客人還沒有入帳紀錄/);
+  const seen = [];
+  const orig = c.context.fetch;
+  c.context.fetch = async (path, options) => {
+    if (String(path).startsWith('/api/finance/entries')) {
+      seen.push(String(path));
+      return {ok: true, status: 200, json: async () => ({entries: [{id: 'row', month: '2026-01', kind: 'income', company: '百麒', total: 1050, description: '帳期 2026-01 點收表；入帳日 2026-02-15；付款方式 匯款；備註 元月'}]})};
+    }
+    return orig(path, options);
+  };
+  c.$('#client-finance').dataset = {org: 'nikko'};
+  await run('bindClientFinance()');
+  assert.deepEqual(seen, ['/api/finance/entries?orgId=nikko']);
+  const body = c.$('#client-finance-body').innerHTML;
+  assert.match(body, /2026-02-15/);
+  assert.match(body, /年度合計/);
+  assert.match(body, /帳期月份/);
+  run("selected='equipment'; view='vendors'; tab='總覽'; render()");
+  assert.match(c.$('#content').innerHTML, /id="fin-org-pay"/);
+  assert.doesNotMatch(c.$('#content').innerHTML, /data-tab="帳務"/);
+});
+
 test('background NAS refresh leaves an open HR form alone', async () => {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   assert(html.includes('function syncBlocked'));
