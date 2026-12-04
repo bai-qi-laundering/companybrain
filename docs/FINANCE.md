@@ -107,6 +107,7 @@ sudo docker compose --project-name companybrain --env-file settings.env exec -T 
 - 同一筆入帳出現在多份檔案（同客戶、同入帳日、同金額，例如備註寫連同 1 月／2 月一起）只計一次，再依含稅拆到各帳期。
 - 未稅／稅額＝入帳金額 ÷ 1.05。客戶名稱與名錄完全相同才寫 `org_id`，否則空白。
 - 說明格式：`帳期 YYYY-MM 點收表；入帳日 …；付款方式 …；備註 …`。票號、銀行、分行不讀、不存。
+- 客人（飯店、餐廳）對象頁有「帳務」分頁，列出這家客人的收入：帳期月份、入帳日、入帳金額、開票公司、付款方式、備註，並顯示各年度合計。沒有入帳時顯示空白狀態。資料來自 `GET /api/finance/entries?orgId=<對象 id>`，可同時帶原本的 `year` 或 `month`；權限與其他財務 API 相同（要登入）。廠商頁的匯款區塊不變。
 - 可重複執行：同一批帳期內容相同就不再寫入；內容有變則覆寫這些月份的 `excel-receipts`，不動其他來源。批次記在 `fin_settings` 的 `excelReceipts:<批次>`。
 - 連線用 `PGHOST` `PGPORT` `PGDATABASE` `PGUSER` `PGPASSWORD`，不讀 `.env`。容器裡這些變數已經設好。
 

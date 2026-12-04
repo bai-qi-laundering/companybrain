@@ -344,6 +344,7 @@ CREATE TABLE IF NOT EXISTS fin_entries (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS fin_entries_month ON fin_entries(month);
+CREATE INDEX IF NOT EXISTS fin_entries_org ON fin_entries(org_id);
 ALTER TABLE fin_entries ADD COLUMN IF NOT EXISTS company text;
 CREATE TABLE IF NOT EXISTS fin_settings (
   key text PRIMARY KEY,
@@ -445,10 +446,11 @@ export class FinanceStore {
     [id, fields.month, kind, fields.category, fields.orgName || fields.counterpartyName || null, fields.orgId || null, fields.description || null, fields.net, fields.tax, fields.total, doc.id, actor]);
     return id;
   }
-  async entries({month, year} = {}) {
+  async entries({month, year, orgId} = {}) {
     const vals = [], where = [];
     if (month) { vals.push(month); where.push(`e.month=$${vals.length}`); }
     if (year) { vals.push(year + '-%'); where.push(`e.month LIKE $${vals.length}`); }
+    if (orgId) { vals.push(orgId); where.push(`e.org_id=$${vals.length}`); }
     return (await this.pool.query(`SELECT e.*, d.original_name, d.fields->>'docType' AS doc_type, d.fields AS doc_fields, d.stored_path
       FROM fin_entries e LEFT JOIN fin_documents d ON d.id=e.doc_id
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY e.month, e.category, e.created_at`, vals)).rows;

@@ -232,7 +232,17 @@ export async function handleFinance(req, res, {store, session, method, path: p, 
   }
 
   if (p === '/api/finance/entries' && method === 'GET') {
-    const rows = await fin.entries({month: normalizeMonth(url.searchParams.get('month') || '') || undefined, year: /^\d{4}$/.test(url.searchParams.get('year') || '') ? url.searchParams.get('year') : undefined});
+    const orgParam = url.searchParams.get('orgId');
+    let orgId;
+    if (orgParam !== null) {
+      orgId = orgParam.trim();
+      if (!orgId || orgId.length > 100) throw new AppError(400, '對象不正確');
+    }
+    const rows = await fin.entries({
+      month: normalizeMonth(url.searchParams.get('month') || '') || undefined,
+      year: /^\d{4}$/.test(url.searchParams.get('year') || '') ? url.searchParams.get('year') : undefined,
+      orgId,
+    });
     const scheds = await schedulesForDocs(fin.pool, [...new Set(rows.map((r) => r.doc_id).filter(Boolean))]);
     return send(req, res, 200, {entries: rows.map((r) => publicEntry(r, scheds.get(r.doc_id) || []))}), true;
   }
