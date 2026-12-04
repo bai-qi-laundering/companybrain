@@ -13,9 +13,12 @@ import {
   CLASSIFY_SCHEMA, DOC_TYPES, AUTO_CONFIDENCE, classifyPrompt, classifyWithGemini, matchOrganization,
   financeRoot, normalizeDate, normalizeMonth, taipeiToday, moveFile, saveToInbox,
 } from './finance.mjs';
-import {orgDirectoryKind, resolveEntityFolder, safeJoinRoot, uniqueDest, safeFileName} from './directory-docs.mjs';
+import {orgDirectoryKind, isClientKind, resolveEntityFolder, safeJoinRoot, uniqueDest, safeFileName} from './directory-docs.mjs';
 import {parseCsv, parseSheetRows, baiqiSalaryId} from './hr-salary-import.mjs';
 import {normName} from './hr-sheet-sync.mjs';
+import {normKey} from './finance.mjs';
+import {normalizeExtract, extractFromFile} from './hr-ocr.mjs';
+import {last4} from './hr-crypto.mjs';
 
 export const CARD_TYPE = '名片';
 export const HR_TYPE_CATEGORY = {'身分證': 'identity', '居留證': 'identity', '駕照': 'license', '存摺': 'bank', '履歷': 'resume'};
@@ -62,6 +65,7 @@ export function inboxPrompt(opts) {
 - 離職單：離職申請書、離職證明、離職切結書等員工離職文件；departureDate 填文件上的最後在職日或離職日（YYYY-MM-DD，民國年換成西元）。
 - 薪資檔：多位員工的薪資明細或薪資表。
 個人文件：personName 填文件上的人名，employeeNo 填文件上看得到的員工編號（沒有填 null）。不要抄寫身分證字號、居留證號、銀行帳號等號碼到任何欄位。
+存摺的戶名如果是公司、商號或抬頭：personName 與 counterpartyName 都填戶名上的公司名稱（不要填帳號），counterpartyTaxId 只有看得到 8 碼統編才填。戶名是人名時 personName 填人名，counterpartyName 與 counterpartyTaxId 填 null。
 非財務文件的 category、金額、發票號碼欄位一律填 null。`;
 }
 
@@ -200,6 +204,117 @@ export function suggestEmployee(employees, {personName, employeeNo} = {}) {
   return {employeeId: null, how: null};
 }
 
+/** 廠商存摺要比對的名稱：廠商名稱、別名、學過的抬頭。不含搜尋關鍵字，避免「發票」這類詞誤中。 */
+function vendorLabels(org, rules = []) {
+  const names = [org?.name, ...(org?.aliases || []), org?.legalName, org?.title];
+  for (const rule of rules) if (rule?.org_id === org?.id && rule.name) names.push(rule.name);
+  return names.map((n) => String(n || '').trim()).filter(Boolean);
+}
+
+export function vendorOrgs(organizations = []) {
+  return organizations.filter((o) => o && o.id && o.kind !== '內部' && !isClientKind(o.kind));
+}
+
+/**
+ * 存摺歸檔對象：員工編號或唯一同名，以及廠商名稱／別名／抬頭／統編。
+ * 兩邊都中、或同一邊多筆時不自動選定，讓確認畫面改選。
+ */
+export function suggestPassbookParty({employees = [], organizations = [], rules = []} = {}, hints = {}) {
+  let employee = suggestEmployee(employees, {personName: hints.personName, employeeNo: hints.employeeNo});
+  if (!employee.employeeId && employee.how !== 'ambiguous' && hints.accountName && normName(hints.accountName) !== normName(hints.personName)) {
+    const byAccount = suggestEmployee(employees, {personName: hints.accountName});
+    if (byAccount.employeeId || byAccount.how === 'ambiguous') employee = byAccount;
+  }
+  const vendors = vendorOrgs(organizations);
+  const labels = [hints.counterpartyName, hints.accountName, hints.personName].map((s) => String(s || '').trim()).filter(Boolean);
+  const tax = /^\d{8}$/.test(String(hints.counterpartyTaxId || '')) ? String(hints.counterpartyTaxId) : '';
+  let vendor = {orgId: null, orgName: null, how: null};
+  if (tax) {
+    const ruled = (rules || []).find((r) => r.tax_id === tax && r.org_id && vendors.some((o) => o.id === r.org_id));
+    const byField = vendors.filter((o) => String(o.taxId || '') === tax);
+    const org = ruled ? vendors.find((o) => o.id === ruled.org_id) : (byField.length === 1 ? byField[0] : null);
+    if (org) vendor = {orgId: org.id, orgName: org.name, how: 'taxId'};
+    else if (!ruled && byField.length > 1) vendor = {orgId: null, orgName: null, how: 'ambiguous'};
+  }
+  if (!vendor.orgId && vendor.how !== 'ambiguous') {
+    const keys = [...new Set(labels.map((n) => normKey(n)).filter((k) => k.length >= 2))];
+    const exact = vendors.filter((o) => keys.some((k) => vendorLabels(o, rules).some((nm) => normKey(nm) === k)));
+    if (exact.length === 1) vendor = {orgId: exact[0].id, orgName: exact[0].name, how: 'name'};
+    else if (exact.length > 1) vendor = {orgId: null, orgName: null, how: 'ambiguous'};
+    else {
+      const partial = vendors.filter((o) => keys.some((k) => vendorLabels(o, rules).some((nm) => {
+        const n = normKey(nm);
+        if (n.length < 2 || k.length < 2 || n === k) return false;
+        const [shorter, longer] = n.length < k.length ? [n, k] : [k, n];
+        return longer.includes(shorter) && shorter.length / longer.length >= 0.5;
+      })));
+      if (partial.length === 1) vendor = {orgId: partial[0].id, orgName: partial[0].name, how: 'partial'};
+      else if (partial.length > 1) vendor = {orgId: null, orgName: null, how: 'ambiguous'};
+    }
+  }
+  const empHit = Boolean(employee.employeeId);
+  const venHit = Boolean(vendor.orgId);
+  const partyAmbiguous = (empHit && venHit) || employee.how === 'ambiguous' || vendor.how === 'ambiguous';
+  let party = null;
+  if (!partyAmbiguous) {
+    if (empHit) party = 'employee';
+    else if (venHit) party = 'vendor';
+  }
+  return {
+    party,
+    employeeId: party === 'employee' ? employee.employeeId : null,
+    employeeMatch: employee.how || null,
+    orgId: party === 'vendor' ? vendor.orgId : null,
+    orgName: party === 'vendor' ? vendor.orgName : null,
+    vendorMatch: vendor.how || null,
+    partyAmbiguous,
+    suggestedEmployeeId: employee.employeeId || null,
+    suggestedOrgId: vendor.orgId || null,
+    suggestedOrgName: vendor.orgName || null,
+  };
+}
+
+/** 辨識結果只留銀行、分行、戶名與末四碼。完整帳號不放進文件欄位。 */
+export function passbookPreview(extracted) {
+  if (!extracted || extracted.skipped) return {};
+  const norm = normalizeExtract('bank', extracted);
+  if (!norm.bankCode && !norm.branch && !norm.account && !norm.accountName) return {};
+  const tail = norm.account ? last4(norm.account) : '';
+  const out = {};
+  if (norm.bankCode) { out.bankCode = norm.bankCode; out.bank = norm.bankCode; }
+  if (norm.branch) out.branch = norm.branch;
+  if (norm.accountName) out.accountName = norm.accountName;
+  if (tail) { out.accountLast4 = tail; out.accountMasked = '••••' + tail; }
+  return out;
+}
+
+function usableAccount(value, last4digits) {
+  const s = String(value || '').trim();
+  if (!s) return '';
+  const cleaned = s.replace(/[^\d-]/g, '');
+  if (!cleaned) return '';
+  if (last4digits && cleaned === String(last4digits)) return '';
+  if (/^[•*xX·.\s]+$/.test(s.replace(/\d/g, ''))) return '';
+  return cleaned;
+}
+
+/** 確認歸檔時要寫進 fin_org_remit 的欄位。遮罩或末四碼不會覆蓋既有帳號。 */
+export function remitPatchFromPassbook({body = {}, extracted} = {}) {
+  const preview = passbookPreview(extracted);
+  const norm = extracted && !extracted.skipped ? normalizeExtract('bank', extracted) : {};
+  const patch = {};
+  const bank = clip(body.bank, 40) || preview.bank || '';
+  const branch = clip(body.branch, 80) || preview.branch || '';
+  const accountName = clip(body.accountName, 80) || preview.accountName || '';
+  if (bank) patch.bank = bank;
+  if (branch) patch.branch = branch;
+  if (accountName) patch.accountName = accountName;
+  const typed = usableAccount(body.account, preview.accountLast4);
+  if (typed) patch.account = typed;
+  else if (norm.account) patch.account = norm.account;
+  return patch;
+}
+
 const clip = (v, n = 120) => (v === null || v === undefined ? '' : String(v).trim().slice(0, n));
 export function cleanContact(c = {}) {
   const phones = (Array.isArray(c.phones) ? c.phones : String(c.phones || '').split(/[、,，\n]/)).map((p) => clip(p, 40)).filter(Boolean).slice(0, 4);
@@ -230,13 +345,31 @@ export function cardFields(raw, organizations, rules) {
   return {docType: CARD_TYPE, counterpartyName: company || null, counterpartyTaxId: taxId, contact, orgId: m.org?.id || null, orgName: m.org?.name || null, orgKind: m.org?.kind || null, match: m.how, exact};
 }
 
-/** 個人文件的建議欄位（不含任何證號）。 */
-export function personFields(raw, employees) {
+/** 個人文件的建議欄位（不含任何證號或銀行帳號）。存摺同時比對員工與廠商。 */
+export function personFields(raw, employees, organizations = [], rules = []) {
   const docType = raw.docType;
   const s = suggestEmployee(employees, {personName: raw.personName, employeeNo: raw.employeeNo});
   const f = {docType, personName: clip(raw.personName, 60) || null, employeeNo: clip(raw.employeeNo, 20) || null, employeeId: s.employeeId, employeeMatch: s.how};
   if (docType === '離職單') f.departureDate = normalizeDate(raw.departureDate);
+  if (docType === '存摺') Object.assign(f, suggestPassbookParty({employees, organizations, rules}, {
+    personName: raw.personName, employeeNo: raw.employeeNo, accountName: raw.accountName,
+    counterpartyName: raw.counterpartyName, counterpartyTaxId: raw.counterpartyTaxId,
+  }));
   return f;
+}
+
+/** 讀存摺影像補上戶名與遮罩後的帳號，再重算要歸給員工還是廠商。完整帳號只留在記憶體。 */
+export async function enrichPassbookFields({buf, filename, raw, employees, organizations, rules, config, extract}) {
+  let extracted = null;
+  if (buf) {
+    try { extracted = await withTemp(buf, filename, (tmp) => extractFromFile({absPath: tmp, category: 'bank', filename, config, extract})); }
+    catch { extracted = null; }
+  }
+  const preview = passbookPreview(extracted);
+  const fields = personFields({...raw, docType: '存摺', accountName: preview.accountName || raw?.accountName || raw?.personName}, employees, organizations, rules);
+  const merged = {...fields, ...preview};
+  delete merged.account;
+  return {fields: merged, extracted};
 }
 
 /* ---------- 歸檔 ---------- */

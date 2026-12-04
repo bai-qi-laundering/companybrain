@@ -57,12 +57,17 @@
   const orgOptions = (sel, empty = '（不在名錄／放財務收件匣）') => `<option value="">${esc(empty)}</option>` + [['clients', '客人'], ['vendors', '廠商']].map(([k, label]) =>
     `<optgroup label="${label}">${(meta?.organizations || []).filter((o) => o.folder === k).map((o) => opt(o.id, o.name + (o.kind ? `（${o.kind}）` : ''), sel)).join('')}</optgroup>`).join('');
   const empOptions = (sel) => '<option value="">（請選擇員工）</option>' + (meta?.employees || []).map((e) => opt(e.id, `${e.id} ${e.name}${e.left ? '（已離職）' : ''}`, sel)).join('');
+  const vendorOptions = (sel) => '<option value="">（請選擇廠商）</option>' + (meta?.organizations || []).filter((o) => o.folder === 'vendors').map((o) => opt(o.id, o.name + (o.kind ? `（${o.kind}）` : ''), sel)).join('');
   const catOptions = (sel) => '<option value="">（不計入／未選）</option>' + [...(meta?.expenseCategories || []), ...(meta?.incomeCategories || [])].map((c) => opt(c, c, sel)).join('');
   const companyOptions = (sel) => '<option value="">（未判斷）</option>' + (meta?.companies || []).map((c) => opt(c.name, c.name, sel)).join('');
   const typeOptions = (sel) => (meta?.types || []).map((t) => opt(t, t, sel)).join('');
   function summary(d) {
     const f = d.fields || {};
     if (d.route === 'card') return [f.counterpartyName, f.contact?.name, f.orgName ? '→ ' + f.orgName : ''].filter(Boolean).map(esc).join(' · ');
+    if (d.pii && f.docType === '存摺') {
+      const who = f.party === 'vendor' ? ('廠商 ' + (f.orgName || '待選')) : (f.employeeId ? '員工 ' + f.employeeId : (f.partyAmbiguous ? '員工或廠商待選' : ''));
+      return [f.docType, who, f.accountName, f.accountMasked].filter(Boolean).map(esc).join(' · ');
+    }
     if (d.pii) return [f.docType, f.employeeId ? '員工 ' + f.employeeId : '', f.departureDate ? '離職日 ' + f.departureDate : '', f.months?.length ? f.months.join('、') : ''].filter(Boolean).map(esc).join(' · ');
     return [f.company ? '【' + f.company + '】' : '', f.docType, f.orgName || f.counterpartyName, f.invoiceNumber, f.month, f.total !== null && f.total !== undefined ? money(f.total) + ' 元' : '', f.category].filter(Boolean).map(esc).join(' · ');
   }
@@ -71,6 +76,7 @@
     const t = d.target || {};
     if (d.status === 'purged') return '暫存已刪除（逾期未確認）';
     if (d.status === 'ignored') return '不處理';
+    if (t.type === 'vendor-bank') return `已歸到廠商 ${t.orgName || t.orgId} 的資料夾${t.remitUpdated ? '，匯款資料已更新' : ''} → ${t.storedPath || ''}`;
     if (t.type === 'hr') return `已歸到 ${t.employeeId} ${t.employeeName || ''} 的${({identity: '身分證', bank: '存摺', license: '駕照', resume: '履歷'})[t.category] || ''}資料夾${t.ocrReviewId ? '（存摺／證件資料請到「員工」確認）' : ''}`;
     if (t.type === 'resignation') return `${t.employeeId} 離職日 ${t.departureDate}；試算表${t.sheet?.written ? '已寫入' : '未寫入（' + (t.sheet?.reason || '') + '）'}`;
     if (t.type === 'salary') return `${t.company} ${t.month}：寫入 ${t.saved} 筆${t.protected ? `，${t.protected} 筆已匯款未覆蓋` : ''} → ${t.storedPath}`;
@@ -93,7 +99,7 @@
     const prog = keepProgress ? ($('#fin-progress', root)?.innerHTML || '') : '';
     root.innerHTML = `<div class="fin-drop" id="fin-drop" tabindex="0" role="button"><b>把任何文件拖到這裡，或點一下選檔案（可一次選很多個）</b>
       <span class="fin-muted">發票、收據、對帳單、報價單、合約、名片、身分證、居留證、駕照、存摺、履歷、離職單、薪資檔都可以。照片、PDF、Excel、CSV，每個 20MB 內。<br>
-      財務文件與名錄裡找得到的名片會自動歸檔；身分證、存摺、離職單、薪資檔等個人文件一律先加密暫存，等你確認後才歸檔（${esc(meta.purgeDays)} 天沒確認會自動刪除）。
+      財務文件與名錄裡找得到的名片會自動歸檔；身分證、存摺（員工或廠商）、離職單、薪資檔等個人文件一律先加密暫存，等你確認後才歸檔（${esc(meta.purgeDays)} 天沒確認會自動刪除）。
       ${meta.aiReady ? '' : '<br><b style="color:#a33">尚未設定 Gemini，檔案會先收進待確認，請手動選種類。</b>'}${meta.piiKeyConfigured ? '' : '<br><b style="color:#a33">尚未設定 HR_PII_KEY：個人文件無法上傳。</b>'}</span>
       <input type="file" id="fin-file" multiple hidden accept="image/*,.pdf,.xlsx,.xlsm,.xls,.csv"></div>
       <div class="fin-progress" id="fin-progress">${prog}</div>
@@ -205,7 +211,23 @@
   function hrForm(f, t) {
     return `<label>是哪位員工的文件<select name="employeeId">${empOptions(f.employeeId)}</select></label>
       ${t === '居留證' || t === '駕照' ? `<label>到期日（選填）<input type="date" name="expiresOn" value=""></label>` : '<span></span>'}
-      <div class="wide ib-note">會放到原本的員工${esc({身分證: '身分證', 居留證: '身分證', 駕照: '駕照', 存摺: '存簿匯款', 履歷: '履歷表'}[t] || '')}資料夾。${t === '存摺' ? '帳號會由 AI 讀出後，到「員工」頁確認（加密保存，匯款類型自動改成匯款）。' : ''}${t === '身分證' || t === '居留證' ? '證號會由 AI 讀出後，到「員工」頁確認。' : ''}</div>`;
+      <div class="wide ib-note">會放到原本的員工${esc({身分證: '身分證', 居留證: '身分證', 駕照: '駕照', 履歷: '履歷表'}[t] || '')}資料夾。${t === '身分證' || t === '居留證' ? '證號會由 AI 讀出後，到「員工」頁確認。' : ''}</div>`;
+  }
+  function passbookForm(f) {
+    const party = f.party === 'vendor' || f.party === 'employee' ? f.party : '';
+    const empSel = f.employeeId || f.suggestedEmployeeId || '';
+    const orgSel = f.orgId || f.suggestedOrgId || '';
+    return `<div class="wide ib-party">歸檔到
+      <label style="display:inline-flex;gap:6px;align-items:center;color:var(--ink);margin-right:14px"><input type="radio" name="party" value="employee"${party === 'employee' ? ' checked' : ''} style="width:auto;margin:0"> 員工</label>
+      <label style="display:inline-flex;gap:6px;align-items:center;color:var(--ink)"><input type="radio" name="party" value="vendor"${party === 'vendor' ? ' checked' : ''} style="width:auto;margin:0"> 廠商</label>
+    </div>
+    <label class="ib-party-emp">員工<select name="employeeId">${empOptions(empSel)}</select></label>
+    <label class="ib-party-org">廠商<select name="orgId">${vendorOptions(orgSel)}</select></label>
+    <label>戶名<input name="accountName" value="${esc(f.accountName || f.personName || '')}"></label>
+    <label>銀行<input name="bank" value="${esc(f.bank || f.bankCode || '')}"></label>
+    <label>分行<input name="branch" value="${esc(f.branch || '')}"></label>
+    <label>帳號（預設只顯示末四碼；要改才重打完整帳號）<input name="account" value="${esc(f.accountMasked || '')}" autocomplete="off"></label>
+    <div class="wide ib-note">選「員工」會放到原本的員工存簿資料夾，再到員工頁確認帳號（加密保存，匯款類型改成匯款）。選「廠商」會把檔案放進該廠商的資料夾，並把銀行、分行、帳號、戶名寫進匯款資料（帳號加密，畫面預設只顯示末四碼）。戶名和公司簡稱不完全一樣時，直接改選廠商即可。</div>`;
   }
   function resignForm(f) {
     return `<label>離職員工<select name="employeeId">${empOptions(f.employeeId)}</select></label>
@@ -232,7 +254,7 @@
       if (!type) return '<div class="wide fin-muted">請先選文件種類。</div>';
       if (r === 'finance') return financeForm(FIN_TYPES().includes(f.docType) ? f : {...f, docType: type});
       if (r === 'card') return cardForm(f);
-      if (r === 'hr') return hrForm(f, type);
+      if (r === 'hr') return type === '存摺' ? passbookForm(f) : hrForm(f, type);
       if (r === 'resignation') return resignForm(f);
       return salaryForm(f);
     };
@@ -261,6 +283,17 @@
         show();
       }
       if (r === 'card') el.orgId.onchange = () => { $('.ib-new', dlg).style.display = el.orgId.value ? 'none' : 'grid'; };
+      if (type === '存摺') {
+        const syncParty = () => {
+          const party = form.querySelector('input[name=party]:checked')?.value || '';
+          const empBox = $('.ib-party-emp', form);
+          const orgBox = $('.ib-party-org', form);
+          if (empBox) empBox.style.display = party === 'vendor' ? 'none' : '';
+          if (orgBox) orgBox.style.display = party === 'employee' ? 'none' : '';
+        };
+        $$('input[name=party]', form).forEach((el) => { el.onchange = syncParty; });
+        syncParty();
+      }
       if (r === 'resignation') {
         const refresh = async () => {
           const box = $('#ib-sheet', dlg); sheetState = null;
@@ -296,7 +329,7 @@
     };
     form.elements.docType.onchange = () => {
       type = form.elements.docType.value;
-      $('#ib-fields', dlg).innerHTML = (() => { const r = routeOf(type); if (!type) return '<div class="wide fin-muted">請先選文件種類。</div>'; if (r === 'finance') return financeForm({...f, docType: type}); if (r === 'card') return cardForm(f); if (r === 'hr') return hrForm(f, type); if (r === 'resignation') return resignForm(f); return salaryForm(f); })();
+      $('#ib-fields', dlg).innerHTML = (() => { const r = routeOf(type); if (!type) return '<div class="wide fin-muted">請先選文件種類。</div>'; if (r === 'finance') return financeForm({...f, docType: type}); if (r === 'card') return cardForm(f); if (r === 'hr') return type === '存摺' ? passbookForm(f) : hrForm(f, type); if (r === 'resignation') return resignForm(f); return salaryForm(f); })();
       if (['報價單', '合約', '其他', '銷項發票'].includes(type) && form.elements.countInPnl) { form.elements.countInPnl.checked = false; form.elements.category.value = ''; }
       wire();
     };
@@ -320,6 +353,20 @@
         }
       }
       else if (r === 'card') payload = {...payload, orgId: el.orgId.value || null, newOrg: el.orgId.value ? null : {name: el.newName.value, kind: el.newKind.value}, contact: {name: el.cName.value, title: el.cTitle.value, phones: el.cPhones.value.split(/[、,，]/), email: el.cEmail.value, address: el.cAddress.value}};
+      else if (r === 'hr' && type === '存摺') {
+        const party = form.querySelector('input[name=party]:checked')?.value || '';
+        if (party !== 'employee' && party !== 'vendor') { ctx.notify?.('請選擇要歸到員工或廠商'); return; }
+        if (party === 'vendor') {
+          if (!el.orgId.value) { ctx.notify?.('請選擇廠商'); return; }
+          const typed = (el.account?.value || '').trim();
+          const masked = f.accountMasked || '';
+          payload = {...payload, party: 'vendor', orgId: el.orgId.value, accountName: el.accountName?.value || '', bank: el.bank?.value || '', branch: el.branch?.value || ''};
+          if (typed && typed !== masked) payload.account = typed;
+        } else {
+          if (!el.employeeId.value) { ctx.notify?.('請選擇員工'); return; }
+          payload = {...payload, party: 'employee', employeeId: el.employeeId.value};
+        }
+      }
       else if (r === 'hr') { if (!el.employeeId.value) { ctx.notify?.('請選擇員工'); return; } payload = {...payload, employeeId: el.employeeId.value, expiresOn: el.expiresOn?.value || null}; }
       else if (r === 'resignation') {
         if (!el.employeeId.value || !el.departureDate.value) { ctx.notify?.('請選擇員工並填離職日'); return; }
