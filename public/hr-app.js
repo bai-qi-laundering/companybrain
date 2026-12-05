@@ -1626,31 +1626,59 @@
   }
   function dlg(root, title, inner, onsubmit) {
     const host = ensureDialogs(root);
-    host.innerHTML = `<dialog class="hr-dlg"><h2>${esc(title)}</h2><form class="dlg-body"><div class="dlg-fields">${inner}</div><p class="hr-form-error" role="alert" hidden></p><div class="dlg-actions hr-toolbar"><button class="hr-btn" type="submit">確定</button><button class="hr-btn ghost" type="button" data-cancel>取消</button></div></form></dialog>`;
+    host.innerHTML = `<dialog class="hr-dlg"><h2>${esc(title)}</h2><form class="dlg-body"><div class="dlg-fields">${inner}</div><p class="hr-form-error" role="alert" hidden></p><div class="dlg-actions"><button class="hr-btn" type="submit">確定</button><button class="hr-btn ghost" type="button" data-cancel>取消</button></div></form></dialog>`;
     const box = $('dialog', host);
     const form = $('form', host);
-    const close = () => { try { box.close(); } catch {} host.innerHTML = ''; };
-    $('[data-cancel]', host).onclick = close;
+    let settled = false;
+    let busy = false;
+    const close = () => {
+      settled = true;
+      busy = false;
+      try { if (box.open || box.hasAttribute('open')) box.close(); } catch {}
+      host.innerHTML = '';
+    };
+    const showError = (msg) => {
+      const err = form.querySelector('.hr-form-error');
+      const text = msg || '操作失敗';
+      if (err) {
+        err.hidden = false;
+        err.textContent = text;
+        try { err.scrollIntoView({block: 'nearest'}); } catch {}
+      }
+      toast(text);
+      const btn = form.querySelector('[type="submit"]');
+      if (btn) btn.disabled = false;
+      const cancel = form.querySelector('[data-cancel]');
+      if (cancel) cancel.disabled = false;
+      busy = false;
+    };
+    $('[data-cancel]', host).onclick = (e) => { e.preventDefault(); close(); };
     box.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
     form.onsubmit = async (e) => {
       e.preventDefault();
+      if (settled || busy) return;
+      busy = true;
       const err = form.querySelector('.hr-form-error');
       if (err) { err.hidden = true; err.textContent = ''; }
       const btn = form.querySelector('[type="submit"]');
       if (btn) btn.disabled = true;
       try {
         await onsubmit(form);
-        close();
+        if (!settled) close();
       } catch (ex) {
-        const msg = ex.message || '操作失敗';
-        if (err) { err.hidden = false; err.textContent = msg; }
-        toast(msg);
-        if (btn) btn.disabled = false;
+        if (settled || !box.isConnected) return;
+        const msg = ex && ex.name === 'AbortError' ? '連線逾時，請再試一次。' : ((ex && ex.message) || '操作失敗');
+        showError(msg);
       }
     };
     bindDeptJob(form);
-    if (typeof box.showModal === 'function') box.showModal();
-    else box.setAttribute('open', '');
+    try {
+      if (typeof box.showModal === 'function') box.showModal();
+      else box.setAttribute('open', '');
+    } catch (ex) {
+      close();
+      toast((ex && ex.message) || '無法開啟視窗');
+    }
   }
   function openEmpForm(root) {
     if (!$('#hr-dialogs', root)) root.insertAdjacentHTML('beforeend', '<div id="hr-dialogs"></div>');
