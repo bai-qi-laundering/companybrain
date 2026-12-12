@@ -82,6 +82,26 @@
     }
     #line-hint.show { display:block; }
     #line-hint p { margin:0; }
+    .item img.zoomable { cursor:zoom-in; -webkit-tap-highlight-color:rgba(255,255,255,.2); }
+    #viewer {
+      display:none; position:fixed; inset:0; z-index:1000; background:rgba(0,0,0,.94);
+      align-items:center; justify-content:center; cursor:pointer;
+    }
+    #viewer.show { display:flex; }
+    #viewer-scroll {
+      width:100%; height:100%; overflow:auto; -webkit-overflow-scrolling:touch;
+      display:flex; align-items:center; justify-content:center; touch-action:pan-x pan-y pinch-zoom;
+    }
+    #viewer-img { max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; display:block; }
+    #viewer-close {
+      position:absolute; top:calc(12px + env(safe-area-inset-top)); right:calc(12px + env(safe-area-inset-right));
+      width:64px; height:64px; border-radius:50%; border:0; background:rgba(255,255,255,.9); color:#111;
+      font-size:36px; line-height:64px; text-align:center; font-weight:700; cursor:pointer; z-index:2; padding:0;
+    }
+    #viewer-tip {
+      position:absolute; left:0; right:0; bottom:calc(14px + env(safe-area-inset-bottom));
+      text-align:center; color:#ddd; font-size:18px; pointer-events:none;
+    }
     #line-hint button {
       margin-top:8px; border:0; border-radius:999px; background:rgba(255,255,255,.08);
       color:var(--text); font:inherit; font-size:14px; padding:6px 12px; cursor:pointer;
@@ -104,6 +124,11 @@
   <div id="banner">目前模式：載入中…</div>
   <h2>最近拍照</h2>
   <div class="list" id="recent"></div>
+  <div id="viewer" role="dialog" aria-modal="true" aria-label="放大照片">
+    <button type="button" id="viewer-close" aria-label="關閉">✕</button>
+    <div id="viewer-scroll"><img id="viewer-img" alt="放大照片" draggable="false"></div>
+    <div id="viewer-tip">點一下畫面即可關閉</div>
+  </div>
   <p class="hint">請把這個頁面加入主畫面，並保持此頁在最前面、螢幕不要鎖。進入頁面後請先點一下以開啟提示音。</p>
   <script>
     const banner = document.getElementById('banner');
@@ -226,20 +251,88 @@
     function renderRecent(items) {
       const rows = (items || []).slice().reverse();
       recentEl.innerHTML = rows.length ? rows.map(item => {
-        const src = item.thumb || item.photo ? apiUrl('photos/' + encodeURIComponent(item.thumb || item.photo)) : '';
+        const thumbName = item.thumb || item.photo || '';
+        const src = thumbName ? apiUrl('photos/' + encodeURIComponent(thumbName)) : '';
+        const fullName = item.photo || '';
         const status = item.status === 'stored' ? '已上傳' : item.status === 'unbound' ? '未綁定（暫停上傳）' : '排隊中';
         return '<div class="item">' +
-          (src ? '<img src="'+src+'" alt="">' : '') +
+          (src ? '<img class="zoomable" src="'+src+'" alt="點一下放大" data-thumb="'+escapeHtml(thumbName)+'" data-full="'+escapeHtml(fullName)+'">' : '') +
           '<div class="meta"><div class="label">'+escapeHtml(item.stage||'')+'　'+escapeHtml(item.label||'')+'</div>' +
           '<div class="when">'+escapeHtml(formatTaipei(item.at, true))+'　'+status+'</div></div></div>';
       }).join('') : '<div class="item"><div class="meta">還沒有拍照紀錄。</div></div>';
     }
+
+    // --- Tap a recent thumbnail to view it fullscreen. ---
+    const viewer = document.getElementById('viewer');
+    const viewerImg = document.getElementById('viewer-img');
+    const VIEWER_IDLE_MS = 15000;
+    let viewerOpen = false;
+    let viewerToken = 0;
+    let viewerIdleTimer = 0;
+    let viewerFullLoader = null;
+    let viewerOpenedAt = 0;
+
+    function armViewerIdle() {
+      if (viewerIdleTimer) clearTimeout(viewerIdleTimer);
+      viewerIdleTimer = setTimeout(closeViewer, VIEWER_IDLE_MS);
+    }
+
+    function openViewer(thumbName, fullName) {
+      if (!thumbName && !fullName) return;
+      viewerToken += 1;
+      const token = viewerToken;
+      viewerOpen = true;
+      viewerOpenedAt = Date.now();
+      viewerImg.removeAttribute('src');
+      if (thumbName) viewerImg.src = apiUrl('photos/' + encodeURIComponent(thumbName));
+      else viewerImg.src = apiUrl('photos/' + encodeURIComponent(fullName));
+      viewer.classList.add('show');
+      armViewerIdle();
+      if (fullName && fullName !== thumbName) {
+        const loader = new Image();
+        viewerFullLoader = loader;
+        loader.onload = () => {
+          if (token !== viewerToken || !viewerOpen) return;
+          viewerImg.src = loader.src;
+        };
+        loader.onerror = () => {};  // full photo missing: keep the thumbnail, stay quiet
+        loader.src = apiUrl('photos/' + encodeURIComponent(fullName));
+      }
+    }
+
+    function closeViewer() {
+      if (viewerIdleTimer) { clearTimeout(viewerIdleTimer); viewerIdleTimer = 0; }
+      if (!viewerOpen) return;
+      viewerOpen = false;
+      viewerToken += 1;
+      if (viewerFullLoader) { viewerFullLoader.onload = null; viewerFullLoader = null; }
+      viewer.classList.remove('show');
+      viewerImg.removeAttribute('src');
+    }
+
+    recentEl.addEventListener('click', ev => {
+      const img = ev.target && ev.target.closest ? ev.target.closest('img[data-thumb]') : null;
+      if (!img) return;
+      openViewer(img.getAttribute('data-thumb') || '', img.getAttribute('data-full') || '');
+    });
+    // Tap anywhere on the overlay (image, background, or ✕) closes it.
+    viewer.addEventListener('click', ev => {
+      ev.preventDefault();
+      // Ignore a ghost/duplicate click right after opening (touch devices).
+      if (Date.now() - viewerOpenedAt < 350) return;
+      closeViewer();
+    });
+    // Any touch on the open overlay counts as activity and restarts the idle timer.
+    viewer.addEventListener('pointerdown', () => { if (viewerOpen) armViewerIdle(); }, {passive:true});
+    viewer.addEventListener('touchmove', () => { if (viewerOpen) armViewerIdle(); }, {passive:true});
+    document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeViewer(); });
 
     function escapeHtml(value) {
       return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
     }
 
     function flash(item) {
+      closeViewer();  // never hide the new-capture feedback
       document.body.classList.add('flash');
       banner.classList.add('ok');
       banner.textContent = '已拍照：' + (item && item.stage ? item.stage + '　' : '') + (item && item.label ? item.label : '');
