@@ -857,12 +857,15 @@ export class HrStore {
     if (!/^\d{4}-\d{2}$/.test(month)) throw new AppError(400, '請填月份（YYYY-MM）');
     const netPay = Number(body.netPay);
     if (!Number.isFinite(netPay) || netPay < 0 || netPay > 1e9) throw new AppError(400, '請填實發金額');
-    const remittance = body.remittance === '已匯' ? '已匯' : '未匯';
+    // 匯款狀態 is no longer shown or edited in the salary UI; an update that does not send it keeps the stored value.
+    let remittance = body.remittance === '已匯' ? '已匯' : '未匯';
     const notes = String(body.notes || '').slice(0, 500);
     const payload = {netPay, notes, remittance, source: 'ledger'};
     if (body.id) {
       const cur = await this.pool.query('SELECT * FROM hr_salaries WHERE id=$1', [body.id]);
       if (!cur.rowCount) throw new AppError(404, '找不到薪資紀錄');
+      if (body.remittance === undefined || body.remittance === null || body.remittance === '') remittance = mapSalary(cur.rows[0]).remittance;
+      payload.remittance = remittance;
       const other = await this.pool.query("SELECT id FROM hr_salaries WHERE employee_id=$1 AND month=$2 AND digest='ledger' AND id<>$3", [employeeId, month, body.id]);
       if (other.rowCount) throw new AppError(409, '這個月份已有薪資紀錄');
       await this.pool.query(

@@ -1186,12 +1186,11 @@
       <td>${esc(s.month)}</td>
       <td class="num">${money(s.netPay)}</td>
       <td>${esc(s.notes || '—')}</td>
-      <td>${s.remittance === '已匯' ? '<span class="pill ok">已匯</span>' : '<span class="pill warn">未匯</span>'}</td>
       <td><button type="button" class="hr-btn ghost" data-sal-edit="${esc(s.id)}">修改</button> <button type="button" class="hr-btn ghost" data-sal-del="${esc(s.id)}">刪除</button></td>
-    </tr>`).join('') || '<tr><td colspan="5" class="muted">尚無薪資紀錄。</td></tr>';
+    </tr>`).join('') || '<tr><td colspan="4" class="muted">尚無薪資紀錄。</td></tr>';
     return `<h2 class="section-title">薪資</h2>
-      <p class="muted">按月登記實發金額與匯款狀態。可用「匯入本月薪資」從打卡算薪水試算表帶入實領金額，不匯入打卡明細。</p>
-      <table class="hr-table salary-table"><thead><tr><th>月份</th><th>實發金額</th><th>備註</th><th>匯款狀態</th><th></th></tr></thead><tbody>${body}</tbody></table>
+      <p class="muted">按月登記實發金額。可用「匯入本月薪資」從打卡算薪水試算表帶入實領金額，不匯入打卡明細。</p>
+      <table class="hr-table salary-table"><thead><tr><th>月份</th><th>實發金額</th><th>備註</th><th></th></tr></thead><tbody>${body}</tbody></table>
       <div class="hr-toolbar" style="margin-top:8px">
         <button class="hr-btn ghost" data-act="add-salary">＋ 新增薪資紀錄</button>
         <button class="hr-btn ghost" data-act="salary-import">匯入本月薪資</button>
@@ -1199,11 +1198,11 @@
   }
   function bindSalary(root, employeeId) {
     const open = (existing) => {
-      const s = existing || {month: today().slice(0, 7), netPay: '', notes: '', remittance: '未匯'};
+      const s = existing || {month: today().slice(0, 7), netPay: '', notes: ''};
       dlg(root, existing ? '修改薪資紀錄' : '新增薪資紀錄',
-        field('month', '月份', s.month, 'month') + field('netPay', '實發金額', s.netPay === '' ? '' : s.netPay, 'number') + field('notes', '備註（選填）', s.notes || '') + sel('remittance', '匯款狀態', ['未匯', '已匯'], s.remittance || '未匯'),
+        field('month', '月份', s.month, 'month') + field('netPay', '實發金額', s.netPay === '' ? '' : s.netPay, 'number') + field('notes', '備註（選填）', s.notes || ''),
         async (f) => {
-          const body = {employeeId, month: f.elements.month.value, netPay: f.elements.netPay.value, notes: f.elements.notes.value, remittance: f.elements.remittance.value};
+          const body = {employeeId, month: f.elements.month.value, netPay: f.elements.netPay.value, notes: f.elements.notes.value};
           if (existing) await write('/api/hr/salaries/' + existing.id, 'PATCH', body);
           else await write('/api/hr/salaries', 'POST', body);
           toast('已儲存薪資紀錄');
