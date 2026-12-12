@@ -274,6 +274,10 @@ test('monthly salary ledger stores net pay and remittance, with no attendance in
     const updated = await (await ctx.api('/api/hr/salaries/' + created.id, 'PATCH', {employeeId: 'EMP-014', month: '2026-10', netPay: 42000, remittance: '已匯', notes: '已匯出'})).json();
     assert.equal(updated.netPay, 42000);
     assert.equal(updated.remittance, '已匯');
+    // Editing from the salary UI no longer sends 匯款狀態; the stored value must survive.
+    const kept = await (await ctx.api('/api/hr/salaries/' + created.id, 'PATCH', {employeeId: 'EMP-014', month: '2026-10', netPay: 42000, notes: '改金額'})).json();
+    assert.equal(kept.netPay, 42000);
+    assert.equal(kept.remittance, '已匯');
     const state = await (await ctx.api('/api/hr/state')).json();
     assert.equal(state.attendanceCount, undefined);
     assert.ok(!('attendance' in state) || state.attendance == null);
