@@ -23,15 +23,20 @@
   .fin-preview{border:1px solid var(--line);border-radius:6px;min-height:260px;max-height:70vh;overflow:auto;display:flex;align-items:center;justify-content:center;background:#f7f9fa}
   .fin-preview img{max-width:100%;display:block}.fin-form{display:grid;grid-template-columns:1fr 1fr;gap:10px}.fin-form label{font-size:12px;color:var(--muted)}
   .fin-form input,.fin-form select,.fin-form textarea{width:100%;border:1px solid var(--line);border-radius:4px;padding:7px;background:#fff;color:var(--ink);margin-top:3px}
-  .fin-form .wide{grid-column:1/-1}@media(max-width:760px){.fin-review{grid-template-columns:1fr}.fin-form{grid-template-columns:1fr}}`;
+  .fin-form .wide{grid-column:1/-1}@media(max-width:760px){.fin-review{grid-template-columns:1fr}.fin-form{grid-template-columns:1fr}.fin-form input,.fin-form select,.fin-form textarea{font-size:16px;min-height:44px}}`;
   const CSS = `
   .ib-tag{display:inline-block;font-size:12px;border-radius:10px;padding:1px 8px;margin-right:6px;background:var(--soft);color:var(--ink)}.ib-tag.pii{background:#fde8e8;color:#a33}
   .ib-thumb{width:84px;height:64px;border-radius:5px;overflow:hidden;flex:none;background:#eef2f4;display:flex;align-items:center;justify-content:center;cursor:pointer;position:relative}
   .ib-thumb img{width:100%;height:100%;object-fit:cover}.ib-blur img{filter:blur(9px)}.ib-blur::after{content:'點一下顯示';position:absolute;font-size:11px;color:#fff;background:rgba(0,0,0,.45);padding:1px 5px;border-radius:3px}
   .fin-preview.ib-blur img{filter:blur(18px)}.fin-preview.ib-blur{cursor:pointer;position:relative}.fin-preview.ib-blur::after{content:'個資文件：點一下顯示';position:absolute;color:#fff;background:rgba(0,0,0,.5);padding:4px 10px;border-radius:4px}
   .ib-card-main{display:flex;gap:12px;align-items:flex-start;min-width:0}.ib-note{background:#eef6ff;border-left:3px solid #4a7fb5;padding:6px 10px;margin:4px 0;font-size:13px;border-radius:3px}
-  .ib-recent td{font-size:13px}`;
+  .ib-recent td{font-size:13px}
+  .ib-machines{display:flex;flex-direction:column;gap:4px;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:8px;background:#fff}
+  .fin-form label.ib-check{display:flex;gap:10px;align-items:center;font-size:16px;color:var(--ink);min-height:44px;margin:0}
+  .fin-form label.ib-check input{width:22px;height:22px;margin:0;flex:none}
+  #ib-machines select,#ib-machines input{font-size:16px;min-height:44px}`;
   const ROUTE_LABEL = {finance: '財務', card: '名片', hr: '人資', resignation: '離職單', salary: '薪資', unknown: '未辨識'};
+  const MACHINE_CATS = ['機器修繕費', '零件、備品'];
   const HR_TYPES = ['身分證', '居留證', '駕照', '存摺', '履歷'];
   const FIN_TYPES = () => meta?.docTypes || [];
   const routeOf = (t) => HR_TYPES.includes(t) ? 'hr' : t === '名片' ? 'card' : t === '離職單' ? 'resignation' : t === '薪資檔' ? 'salary' : 'finance';
@@ -169,6 +174,7 @@
       <label>稅額<input type="number" step="0.01" name="tax" value="${esc(f.tax ?? '')}"></label>
       <label>含稅總額<input type="number" step="0.01" name="total" value="${esc(f.total ?? '')}"></label>
       <label>損益表科目<select name="category">${catOptions(f.category)}</select></label>
+      <div class="wide" id="ib-machines" hidden></div>
       <label class="wide">期間／備註<input name="description" value="${esc(f.description || '')}"></label>
       <label class="wide">備註（付款明細同一欄）<input name="note" value="${esc(f.note || '')}"></label>
       ${pay}
@@ -193,6 +199,39 @@
     };
     form.elements.payInstallments.oninput = () => refill(false);
     form.elements.total.oninput = () => { if (form.elements.payTerms.value === '分期') refill(false); };
+  }
+  let machineToken = 0;
+  async function drawMachines(form, preset) {
+    const box = $('#ib-machines', form);
+    if (!box || !form.elements.category) return;
+    const cat = form.elements.category.value;
+    if (!MACHINE_CATS.includes(cat)) { box.hidden = true; box.innerHTML = ''; return; }
+    const token = ++machineToken;
+    const kept = [...form.querySelectorAll('input[name=machine]:checked')].map((el) => el.value);
+    const selected = new Set(kept.length ? kept : (preset?.machines || []).map((m) => m.id));
+    const previousLink = form.elements.repairLink?.value || preset?.repairLink?.id || '';
+    box.hidden = false;
+    box.innerHTML = '<p class="fin-muted">正在讀取機台…</p>';
+    let machines = [], repairs = [], message = '', online = true;
+    try {
+      const data = await api('/api/equipment/machines');
+      machines = data.machines || [];
+      online = data.online !== false;
+      message = data.message || '';
+    } catch (e) { online = false; message = e.message || '設備系統連不上'; }
+    const orgId = form.elements.orgId?.value || '';
+    if (orgId) {
+      try {
+        const data = await api('/api/equipment-repairs?orgId=' + encodeURIComponent(orgId));
+        repairs = data.repairs || [];
+        if (data.online === false) { online = false; message = message || data.message || ''; }
+      } catch (e) { online = false; message = message || e.message || ''; }
+    }
+    if (token !== machineToken || !box.isConnected) return;
+    box.innerHTML = `<p class="ib-note">選填。這張發票是修哪一台（可多台）。可以對到這家廠商的一筆維修，方便事後對帳。維修單上填的金額不會記入損益，以這張發票為準。</p>
+      ${online ? '' : `<p class="fin-q">${esc(message || '設備系統暫時連不上，可以先確認發票，機台稍後再補。')}</p>`}
+      <div class="ib-machines">${machines.map((m) => `<label class="ib-check"><input type="checkbox" name="machine" value="${esc(m.id)}" data-name="${esc(m.name)}"${selected.has(m.id) ? ' checked' : ''}> ${esc(m.name)}${m.type ? '（' + esc(m.type) + '）' : ''}</label>`).join('') || '<p class="fin-muted">目前沒有機台清單。</p>'}</div>
+      <label>對到哪一筆維修（選填）<select name="repairLink"><option value="">（不對維修紀錄）</option>${repairs.map((r) => `<option value="${esc(r.id)}" data-eq="${esc(r.equipmentId)}" data-name="${esc(r.equipmentName || '')}" data-date="${esc(r.date || '')}" data-issue="${esc(r.issue || '')}"${r.id === previousLink ? ' selected' : ''}>${esc(r.date || '')} ${esc(r.equipmentName || '')} ${esc(String(r.issue || '').slice(0, 40))}</option>`).join('')}</select></label>`;
   }
   function cardForm(f) {
     const c = f.contact || {};
@@ -282,6 +321,12 @@
         el.payTerms.onchange = () => drawInstallments(form, null);
         show();
       }
+      if (r === 'finance' && el.category) {
+        const refreshMachines = () => drawMachines(form, f);
+        el.category.onchange = refreshMachines;
+        if (el.orgId) el.orgId.addEventListener('change', refreshMachines);
+        refreshMachines();
+      }
       if (r === 'card') el.orgId.onchange = () => { $('.ib-new', dlg).style.display = el.orgId.value ? 'none' : 'grid'; };
       if (type === '存摺') {
         const syncParty = () => {
@@ -351,6 +396,13 @@
             payload.payAmounts = [...form.querySelectorAll('[data-amt]')].map((el) => Number(el.value));
           }
         }
+        if (MACHINE_CATS.includes(el.category.value)) {
+          const boxes = [...form.querySelectorAll('input[name=machine]')];
+          payload.machines = boxes.length ? boxes.filter((box) => box.checked).map((box) => ({id: box.value, name: box.dataset.name || ''})) : (f.machines || []);
+          const chosen = el.repairLink?.selectedOptions?.[0];
+          if (el.repairLink) payload.repairLink = el.repairLink.value ? {id: el.repairLink.value, equipmentId: chosen?.dataset.eq || '', equipmentName: chosen?.dataset.name || '', date: chosen?.dataset.date || null, issue: chosen?.dataset.issue || ''} : null;
+          else if (f.repairLink) payload.repairLink = f.repairLink;
+        } else { payload.machines = []; payload.repairLink = null; }
       }
       else if (r === 'card') payload = {...payload, orgId: el.orgId.value || null, newOrg: el.orgId.value ? null : {name: el.newName.value, kind: el.newKind.value}, contact: {name: el.cName.value, title: el.cTitle.value, phones: el.cPhones.value.split(/[、,，]/), email: el.cEmail.value, address: el.cAddress.value}};
       else if (r === 'hr' && type === '存摺') {

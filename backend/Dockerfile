@@ -12,7 +12,7 @@ COPY scripts/hr-batch-ocr.mjs ./hr-batch-ocr.mjs
 COPY scripts/purge-recruitment.mjs ./purge-recruitment.mjs
 COPY scripts/finance-excel-receipts.mjs ./finance-excel-receipts.mjs
 COPY index.html ./public/index.html
-COPY public/hr-app.js public/hr.css public/finance-app.js public/inbox-app.js ./public/
+COPY public/hr-app.js public/hr.css public/finance-app.js public/inbox-app.js public/repairs-app.js ./public/
 USER node
 EXPOSE 8788
 CMD ["node", "server.mjs"]

@@ -14,6 +14,7 @@ import {
   schedulesForDocs, payLabel, paymentRecordText, orgPayMap, getRemit, saveRemit, savePayTermsOnly, publicRemit,
 } from './finance-pay.mjs';
 import {orgDirectoryKind} from './directory-docs.mjs';
+import {applyMachineFields} from './equipment-repairs.mjs';
 import {fetchStatementMonth, FIRESTORE_PROJECT} from './finance-revenue.mjs';
 import {serviceAccountStatus} from './google-sa.mjs';
 import {parsePnlWorkbook, planExcelImport, applyExcelImport, yearFromPath, fileSha256, DEFAULT_EXCEL_PATH} from './finance-import.mjs';
@@ -107,6 +108,7 @@ export function editedFields(body, current, organizations, companies = []) {
     if (!f.category) throw new AppError(400, '要計入損益請選科目');
   }
   if (f.payTerms !== '分期') { f.payInstallments = null; f.payAmounts = null; }
+  applyMachineFields(f, body);
   return f;
 }
 
@@ -127,7 +129,7 @@ export function publicEntry(r, schedules = []) {
   };
 }
 
-export async function handleFinance(req, res, {store, session, method, path: p, config, classify, fetchRevenue = fetchStatementMonth, parseExcel = parsePnlWorkbook}) {
+export async function handleFinance(req, res, {store, session, method, path: p, config, classify, fetchRevenue = fetchStatementMonth, parseExcel = parsePnlWorkbook, repairLinks = null}) {
   const fin = store.finance || (store.finance = new FinanceStore(store.pool));
   if (!store.financeReady) { await fin.ensure(); store.financeReady = true; }
   const url = new URL(req.url, 'http://localhost');
@@ -173,6 +175,7 @@ export async function handleFinance(req, res, {store, session, method, path: p, 
       const body = await readJson(req);
       const state = await store.read();
       const fields = editedFields(body, doc.fields || {}, state.organizations || [], await fin.companies());
+      if (repairLinks) await repairLinks(fields, state.organizations || []);
       const storedPath = await fileDocument({store, doc, fields, organizations: state.organizations || []});
       await fin.update(doc.id, {status: 'filed', fields, stored_path: storedPath, questions: [], filed_at: new Date().toISOString(), error: null});
       await fin.replaceEntry(doc, fields, actor);

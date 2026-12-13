@@ -23,8 +23,9 @@ FILES = ("backend/garment-notify.mjs", "backend/app.mjs", "backend/assistant.mjs
          "backend/server.mjs", "backend/store.mjs", "backend/tasks.mjs", "backend/directory-docs.mjs", "backend/directory-routes.mjs", "backend/directory-link.mjs",
          "backend/finance.mjs", "backend/finance-routes.mjs", "backend/finance-revenue.mjs", "backend/finance-import.mjs", "backend/finance-pay.mjs", "backend/finance-lines.mjs", "backend/finance-receipts.mjs", "backend/google-sa.mjs", "backend/finance-excel/sheet_text.py", "backend/finance-excel/pnl_import.py", "backend/finance-excel/lines_import.py", "backend/finance-excel/receipts_import.py", "scripts/finance-excel-receipts.mjs",
          "backend/inbox.mjs", "backend/inbox-routes.mjs", "backend/inbox-resign.mjs", "backend/directory-migrate.mjs", "backend/finance-excel/sheet_values.py",
+         "backend/equipment-client.mjs", "backend/equipment-repairs.mjs", "backend/equipment-routes.mjs",
          "backend/hr-store.mjs", "backend/hr-routes.mjs", "backend/hr-salary-import.mjs",
-         "public/hr-app.js", "public/hr.css", "public/finance-app.js", "public/inbox-app.js",
+         "public/hr-app.js", "public/hr.css", "public/finance-app.js", "public/inbox-app.js", "public/repairs-app.js",
          "backend/package.json", "backend/package-lock.json",
          "backend/Dockerfile", "index.html")
 OVERRIDE = ROOT / "compose.autodeploy.yaml"
@@ -36,6 +37,8 @@ OVERRIDE_TEXT = """services:
       CAMERA_API_KEY: ${CAMERA_API_KEY:-}
       CAMERA_LINK_KEY: ${CAMERA_LINK_KEY:-}
       CAMERA_ADMIN_LINE_USER_IDS: ${CAMERA_ADMIN_LINE_USER_IDS:-}
+      EQUIPMENT_API_URL: ${EQUIPMENT_API_URL:-}
+      EQUIPMENT_API_KEY: ${EQUIPMENT_API_KEY:-}
 """
 
 def api(url):
