@@ -118,6 +118,37 @@ async function boot({mode = 'object'} = {}) {
         res.end(JSON.stringify(state.layout));
         return;
       }
+      if ((req.method === 'PUT' || req.method === 'DELETE') && state.fail === 'not_deployed') {
+        res.writeHead(404); res.end();
+        return;
+      }
+      if (req.method === 'PUT' && req.url.startsWith('/api/repairs/')) {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const record = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        state.posts.at(-1).body = record;
+        const equipmentId = decodeURIComponent(req.url.split('/')[3]);
+        for (const machine of state.layout.positions) machine.repairs = machine.repairs.filter((item) => item.id !== record.id);
+        pushRepair(equipmentId, record);
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({ok: true, id: record.id}));
+        return;
+      }
+      if (req.method === 'DELETE' && req.url.startsWith('/api/repairs/')) {
+        const parts = req.url.split('/');
+        const equipmentId = decodeURIComponent(parts[3]);
+        const id = decodeURIComponent(parts[4]);
+        const machine = state.layout.positions.find((item) => item.id === equipmentId);
+        if (!machine?.repairs.some((item) => item.id === id)) {
+          res.writeHead(404, {'Content-Type': 'application/json'});
+          res.end(JSON.stringify({error: 'repair_not_found'}));
+          return;
+        }
+        machine.repairs = machine.repairs.filter((item) => item.id !== id);
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({ok: true}));
+        return;
+      }
       if (req.method === 'POST' && req.url.startsWith('/api/repairs/')) {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
@@ -148,12 +179,28 @@ async function boot({mode = 'object'} = {}) {
         return state.layout;
       },
       async saveRepair(equipmentId, record) {
-        state.posts.push({equipmentId, body: record, authorization: 'Bearer ' + KEY});
+        state.posts.push({method: 'POST', equipmentId, body: record, authorization: 'Bearer ' + KEY});
         if (state.fail === 'offline') { const error = new Error('設備系統連不上'); error.code = 'offline'; throw error; }
         if (state.fail === 'conflict') { const error = new Error('設備系統已有不同內容的同一筆維修'); error.code = 'conflict'; throw error; }
         if (state.fail === 'unauthorized') { const error = new Error('設備系統金鑰不正確，請檢查 NAS 的 EQUIPMENT_API_KEY'); error.code = 'unauthorized'; throw error; }
         pushRepair(equipmentId, record);
         return {ok: true, id: record.id};
+      },
+      async updateRepair(equipmentId, record) {
+        state.posts.push({method: 'PUT', equipmentId, body: record, authorization: 'Bearer ' + KEY});
+        if (state.fail === 'not_deployed') { const error = new Error('設備系統尚未提供修改或刪除，已先留在公司大腦，更新後會自動再試'); error.code = 'not_deployed'; throw error; }
+        if (state.fail === 'offline') { const error = new Error('設備系統連不上'); error.code = 'offline'; throw error; }
+        for (const machine of state.layout.positions) machine.repairs = machine.repairs.filter((item) => item.id !== record.id);
+        pushRepair(equipmentId, record);
+        return {ok: true, id: record.id};
+      },
+      async deleteRepair(equipmentId, id) {
+        state.posts.push({method: 'DELETE', equipmentId, id, authorization: 'Bearer ' + KEY});
+        if (state.fail === 'not_deployed') { const error = new Error('設備系統尚未提供修改或刪除，已先留在公司大腦，更新後會自動再試'); error.code = 'not_deployed'; throw error; }
+        if (state.fail === 'offline') { const error = new Error('設備系統連不上'); error.code = 'offline'; throw error; }
+        const machine = state.layout.positions.find((item) => item.id === equipmentId);
+        if (machine) machine.repairs = machine.repairs.filter((item) => item.id !== id);
+        return {ok: true};
       },
     };
   }
@@ -353,5 +400,123 @@ test('invoice confirmation can name machines and a repair without posting the re
     assert.equal(row.amount, 880);
     const power = editedFields({category: '電費', countInPnl: true, total: 50, month: taipeiToday().slice(0, 7), machines: [{id: 'ICC-1', name: 'ICC'}]}, {docType: '進項發票'}, [], []);
     assert.deepEqual(power.machines, []);
+  } finally { await ctx.stop(); }
+});
+
+test('every repair can be edited and deleted, including ones read from the equipment system', async () => {
+  const ctx = await boot({mode: 'http'});
+  try {
+    const script = await (await ctx.api('/repairs-app.js')).text();
+    assert.match(script, /data-edit=/);
+    assert.match(script, /data-delete=/);
+    assert.match(script, /確定刪除這筆維修紀錄/);
+    assert.match(script, /min-height:44px/);
+    assert.match(script, /font-size:16px/);
+
+    const remote = ctx.state.layout.positions.find((item) => item.id === 'ICC-1').repairs[0];
+    remote.type = '故障';
+    remote.status = '待修';
+    remote.reporter = '值班';
+    const listed = await (await ctx.api('/api/equipment-repairs?orgId=' + MANTON)).json();
+    const shown = listed.repairs.find((item) => item.id === ctx.remoteId);
+    assert.equal(shown.source, 'equipment');
+    assert.equal(shown.type, '故障');
+    assert.equal(shown.status, '待修');
+    assert.equal(shown.reporter, '值班');
+    const dashin = await (await ctx.api('/api/equipment-repairs?orgId=' + DASHIN)).json();
+    assert.equal(dashin.repairs[0].type, '維修');
+    assert.equal(dashin.repairs[0].status, '');
+
+    const edited = await ctx.api('/api/equipment-repairs/' + ctx.remoteId, 'PUT', repairBody({
+      idempotencyKey: ctx.remoteId,
+      issue: '更換 ICC 皮帶',
+      type: '維修',
+      status: '處理中',
+      reporter: '值班',
+    }));
+    assert.equal(edited.status, 200, await edited.clone().text());
+    const editedBody = await edited.json();
+    assert.equal(editedBody.repair.syncStatus, 'synced');
+    assert.equal(editedBody.repair.type, '維修');
+    assert.equal(editedBody.repair.status, '處理中');
+    assert.equal(JSON.stringify(editedBody).includes(KEY), false);
+    const put = ctx.state.posts.filter((item) => item.method === 'PUT').at(-1);
+    assert.equal(put.authorization, 'Bearer ' + KEY);
+    assert.equal(put.body.id, ctx.remoteId);
+    assert.equal(put.body.createdAt, '2026-12-01T01:00:00.000Z');
+    assert.equal(put.body.issue, '更換 ICC 皮帶');
+    assert.equal(put.body.type, '維修');
+    assert.equal(put.body.status, '處理中');
+    assert.equal(put.body.reporter, '值班');
+    assert.equal(put.body.vendor, '曼頓');
+    assert.ok(put.body.updatedAt);
+    const once = await (await ctx.api('/api/equipment-repairs?orgId=' + MANTON)).json();
+    assert.equal(once.repairs.filter((item) => item.id === ctx.remoteId).length, 1);
+
+    const moved = await ctx.api('/api/equipment-repairs/' + ctx.remoteId, 'PUT', repairBody({
+      idempotencyKey: ctx.remoteId,
+      equipmentId: 'DRY-1',
+      equipmentName: '烘乾機',
+      issue: '更換 ICC 皮帶',
+      type: '維修',
+      status: '已修復',
+      reporter: '值班',
+    }));
+    assert.equal(moved.status, 200, await moved.clone().text());
+    assert.equal((await moved.json()).repair.equipmentId, 'DRY-1');
+    assert.ok(ctx.state.posts.some((item) => item.method === 'DELETE' && String(item.url).includes('/ICC-1/')));
+    assert.equal(ctx.state.layout.positions.find((item) => item.id === 'DRY-1').repairs.some((item) => item.id === ctx.remoteId), true);
+    assert.equal(ctx.state.layout.positions.find((item) => item.id === 'ICC-1').repairs.some((item) => item.id === ctx.remoteId), false);
+
+    ctx.state.fail = 'not_deployed';
+    const waiting = await ctx.api('/api/equipment-repairs/' + ctx.remoteId, 'PUT', repairBody({
+      idempotencyKey: ctx.remoteId,
+      equipmentId: 'DRY-1',
+      equipmentName: '烘乾機',
+      issue: '再調整張力',
+      type: '故障',
+      status: '待修',
+      reporter: '值班',
+    }));
+    assert.equal(waiting.status, 200, await waiting.clone().text());
+    const waitingBody = await waiting.json();
+    assert.equal(waitingBody.repair.syncStatus, 'pending');
+    assert.match(waitingBody.message, /尚未提供/);
+    const held = await (await ctx.api('/api/equipment-repairs?orgId=' + MANTON)).json();
+    assert.equal(held.repairs.find((item) => item.id === ctx.remoteId).issue, '再調整張力');
+    assert.equal(held.repairs.find((item) => item.id === ctx.remoteId).type, '故障');
+    assert.equal(ctx.state.layout.positions.find((item) => item.id === 'DRY-1').repairs.find((item) => item.id === ctx.remoteId).issue, '更換 ICC 皮帶');
+
+    ctx.state.fail = null;
+    const retried = await ctx.api('/api/equipment-repairs/' + ctx.remoteId + '/retry', 'POST', {});
+    assert.equal(retried.status, 200, await retried.clone().text());
+    assert.equal((await retried.json()).repair.syncStatus, 'synced');
+    assert.equal(ctx.state.layout.positions.find((item) => item.id === 'DRY-1').repairs.find((item) => item.id === ctx.remoteId).issue, '再調整張力');
+    assert.equal(ctx.state.layout.positions.find((item) => item.id === 'DRY-1').repairs.find((item) => item.id === ctx.remoteId).type, '故障');
+
+    ctx.state.fail = 'not_deployed';
+    const queuedDelete = await ctx.api('/api/equipment-repairs/' + ctx.remoteId, 'DELETE', {orgId: MANTON});
+    assert.equal(queuedDelete.status, 200, await queuedDelete.clone().text());
+    assert.match((await queuedDelete.json()).message, /稍後會再刪/);
+    const hidden = await (await ctx.api('/api/equipment-repairs?orgId=' + MANTON)).json();
+    assert.equal(hidden.repairs.some((item) => item.id === ctx.remoteId), false);
+    assert.equal(ctx.state.layout.positions.find((item) => item.id === 'DRY-1').repairs.some((item) => item.id === ctx.remoteId), true);
+
+    ctx.state.fail = null;
+    const removed = await ctx.api('/api/equipment-repairs/' + ctx.remoteId + '/retry', 'POST', {});
+    assert.equal(removed.status, 200, await removed.clone().text());
+    assert.equal((await (await ctx.api('/api/equipment-repairs?orgId=' + MANTON)).json()).repairs.some((item) => item.id === ctx.remoteId), false);
+    assert.equal(ctx.state.layout.positions.find((item) => item.id === 'DRY-1').repairs.some((item) => item.id === ctx.remoteId), false);
+
+    const created = await ctx.api('/api/equipment-repairs', 'POST', repairBody());
+    assert.equal(created.status, 200, await created.clone().text());
+    const createdId = (await created.json()).repair.id;
+    for (const machine of ctx.state.layout.positions) machine.repairs = machine.repairs.filter((item) => item.id !== createdId);
+    const gone = await ctx.api('/api/equipment-repairs/' + createdId, 'DELETE', {orgId: MANTON});
+    assert.equal(gone.status, 200, await gone.clone().text());
+    assert.match((await gone.json()).message, /刪/);
+    assert.equal((await (await ctx.api('/api/equipment-repairs?orgId=' + MANTON)).json()).repairs.some((item) => item.id === createdId), false);
+    await new FinanceStore(ctx.pool).ensure();
+    assert.equal((await ctx.pool.query('SELECT count(*)::int AS n FROM fin_entries')).rows[0].n, 0);
   } finally { await ctx.stop(); }
 });

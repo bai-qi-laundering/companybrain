@@ -1,6 +1,6 @@
 import {AppError} from './domain.mjs';
 import {sendJson} from './http-send.mjs';
-import {createVendorRepair, listVendorRepairs, loadLayout, retryVendorRepair} from './equipment-repairs.mjs';
+import {createVendorRepair, deleteVendorRepair, listVendorRepairs, loadLayout, retryVendorRepair, updateVendorRepair} from './equipment-repairs.mjs';
 
 const send = (req, res, status, body) => sendJson(res, status, body, req);
 
@@ -47,9 +47,20 @@ export async function handleEquipment(req, res, {store, repairs, equipment, sess
     const result = await createVendorRepair({repairs, equipment, org, input: body, actor: session?.username || ''});
     return send(req, res, 200, result), true;
   }
-  const retry = p.match(/^\/api\/equipment-repairs\/([0-9a-f-]{36})\/retry$/i);
+  const retry = p.match(/^\/api\/equipment-repairs\/([^/]+)\/retry$/);
   if (retry && method === 'POST') {
-    const result = await retryVendorRepair({repairs, equipment, id: retry[1]});
+    const result = await retryVendorRepair({repairs, equipment, id: decodeURIComponent(retry[1])});
+    return send(req, res, 200, result), true;
+  }
+  const one = p.match(/^\/api\/equipment-repairs\/([^/]+)$/);
+  if (one && (method === 'PUT' || method === 'DELETE')) {
+    const id = decodeURIComponent(one[1]);
+    const state = await store.read();
+    const body = await readJson(req);
+    const org = vendorOrg(state.organizations, body.orgId || url.searchParams.get('orgId') || '');
+    const result = method === 'DELETE'
+      ? await deleteVendorRepair({repairs, equipment, org, organizations: state.organizations, id, actor: session?.username || ''})
+      : await updateVendorRepair({repairs, equipment, org, organizations: state.organizations, id, input: body, actor: session?.username || '', now: new Date()});
     return send(req, res, 200, result), true;
   }
   return false;

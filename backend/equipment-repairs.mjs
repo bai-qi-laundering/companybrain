@@ -5,6 +5,10 @@ import {equipmentRetryable} from './equipment-client.mjs';
 export const MACHINE_CATEGORIES = ['機器修繕費', '零件、備品'];
 const METADATA_PREFIX = 'FACTORY_EQUIPMENT_METADATA_V1\n';
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const REPAIR_TYPES = new Set(['故障', '維修']);
+const REPAIR_STATUSES = new Set(['待修', '處理中', '已修復']);
+export const repairTypeOf = (record) => (record?.type === '故障' ? '故障' : '維修');
+export const repairStatusOf = (record) => (REPAIR_STATUSES.has(record?.status) ? record.status : '');
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS cb_equipment_repairs (
   id text PRIMARY KEY,
@@ -113,10 +117,23 @@ function cleanEquipmentId(value) {
   return id;
 }
 
-export function buildRepairRecord(input, {org, actor, now = new Date()} = {}) {
+function optionalType(value) {
+  if (value == null || value === '') return undefined;
+  if (!REPAIR_TYPES.has(value)) throw new AppError(400, '類型只能是故障或維修');
+  return value;
+}
+
+function optionalStatus(value) {
+  if (value == null || value === '') return undefined;
+  if (!REPAIR_STATUSES.has(value)) throw new AppError(400, '狀態只能是待修、處理中或已修復');
+  return value;
+}
+
+export function buildRepairRecord(input, {org, actor, now = new Date(), existing = null} = {}) {
   if (!org || org.kind !== '設備商') throw new AppError(400, '只能記在設備商');
-  const id = String(input?.idempotencyKey || '').trim();
-  if (!UUID_V4.test(id)) throw new AppError(400, '請重試一次');
+  const id = String(input?.idempotencyKey || existing?.id || '').trim();
+  if (!existing && !UUID_V4.test(id)) throw new AppError(400, '請重試一次');
+  if (!id || id.length > 100 || /[\u0000-\u001f\\/]/.test(id)) throw new AppError(400, '這筆編號無法修改');
   const today = taipeiToday(now);
   const date = String(input?.date || '');
   if (!dateOK(date) || date > today) throw new AppError(400, '請填寫有效的維修日期，不能晚於今天');
@@ -139,8 +156,20 @@ export function buildRepairRecord(input, {org, actor, now = new Date()} = {}) {
     currency: 'TWD',
     vendor: cleanText(org.name, 200, '廠商', {required: true}),
     recorder: cleanText(input?.technician, 100, '維修師傅', {required: true}),
-    createdAt: new Date(now).toISOString(),
+    createdAt: existing?.createdAt && Number.isFinite(Date.parse(existing.createdAt)) ? existing.createdAt : new Date(now).toISOString(),
   };
+  const type = optionalType(input?.type);
+  const status = optionalStatus(input?.status);
+  const reporter = cleanText(input?.reporter, 100, '回報人');
+  if (type) record.type = type;
+  if (status) record.status = status;
+  if (reporter) record.reporter = reporter;
+  if (existing) {
+    if (!type) record.type = repairTypeOf(existing);
+    if (!status && input?.status !== '' && repairStatusOf(existing)) record.status = repairStatusOf(existing);
+    if (!reporter && input?.reporter !== '' && existing.reporter) record.reporter = String(existing.reporter);
+    record.updatedAt = new Date(now).toISOString();
+  }
   return {
     id,
     orgId: org.id,
@@ -155,7 +184,7 @@ export function buildRepairRecord(input, {org, actor, now = new Date()} = {}) {
 export function sameRepairIntent(a, b) {
   if (!a || !b) return false;
   const keys = ['id', 'date', 'issue', 'parts', 'notes', 'cost', 'currency', 'vendor', 'recorder'];
-  return keys.every((key) => a[key] === b[key]);
+  return keys.every((key) => a[key] === b[key]) && repairTypeOf(a) === repairTypeOf(b) && repairStatusOf(a) === repairStatusOf(b) && String(a.reporter || '') === String(b.reporter || '');
 }
 
 export function retryDelayMs(attempts) {
@@ -210,6 +239,9 @@ export class RepairStore {
   async ensure() {
     if (this.ready) return;
     await this.pool.query(SCHEMA);
+    await this.pool.query(`ALTER TABLE cb_equipment_repairs ADD COLUMN IF NOT EXISTS sync_action text NOT NULL DEFAULT 'upsert'`);
+    await this.pool.query(`ALTER TABLE cb_equipment_repairs ADD COLUMN IF NOT EXISTS on_equipment boolean NOT NULL DEFAULT false`);
+    await this.pool.query(`UPDATE cb_equipment_repairs SET on_equipment=true WHERE sync_status='synced' AND on_equipment=false`);
     this.ready = true;
   }
   async byKey(key) {
@@ -256,7 +288,7 @@ export class RepairStore {
     return {row: existing, created: false};
   }
   async markSynced(id) {
-    await this.pool.query(`UPDATE cb_equipment_repairs SET sync_status='synced', sync_error=NULL, updated_at=now() WHERE id=$1`, [id]);
+    await this.pool.query(`UPDATE cb_equipment_repairs SET sync_status='synced', sync_error=NULL, on_equipment=true, sync_action='upsert', updated_at=now() WHERE id=$1`, [id]);
   }
   async markPending(id, message, delayMs) {
     await this.pool.query(
@@ -278,6 +310,43 @@ export class RepairStore {
       [id],
     );
   }
+  async replaceContent(id, {equipmentId, equipmentName, equipment, previousEquipmentId = null}) {
+    await this.ensure();
+    await this.pool.query(
+      `UPDATE cb_equipment_repairs
+       SET equipment_id=$2, equipment_name=$3, payload=$4::jsonb, sync_action='upsert', sync_status='pending', sync_error=NULL, attempts=0, next_attempt=now(), updated_at=now()
+       WHERE id=$1`,
+      [id, equipmentId, equipmentName, JSON.stringify({equipment, previousEquipmentId})],
+    );
+  }
+  async insertExisting(row, {onEquipment, action = 'upsert'}) {
+    await this.ensure();
+    const payload = {equipment: row.equipment, previousEquipmentId: row.previousEquipmentId || null};
+    const inserted = await this.pool.query(
+      `INSERT INTO cb_equipment_repairs(id, org_id, equipment_id, equipment_name, idempotency_key, payload, sync_status, sync_action, on_equipment, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,'pending',$7,$8,$9)
+       ON CONFLICT (id) DO NOTHING
+       RETURNING *`,
+      [row.id, row.orgId, row.equipmentId, row.equipmentName, row.idempotencyKey, JSON.stringify(payload), action, onEquipment, row.actor],
+    );
+    if (!inserted.rows[0]) throw new AppError(409, '這筆維修正在處理，請再試一次');
+    return inserted.rows[0];
+  }
+  async markRemote(id) {
+    await this.pool.query(`UPDATE cb_equipment_repairs SET on_equipment=true, updated_at=now() WHERE id=$1`, [id]);
+  }
+  async clearPrevious(id) {
+    await this.pool.query(`UPDATE cb_equipment_repairs SET payload=payload - 'previousEquipmentId', updated_at=now() WHERE id=$1`, [id]);
+  }
+  async markDeleting(id) {
+    await this.pool.query(
+      `UPDATE cb_equipment_repairs SET sync_action='delete', sync_status='pending', sync_error=NULL, attempts=0, next_attempt=now(), updated_at=now() WHERE id=$1`,
+      [id],
+    );
+  }
+  async remove(id) {
+    await this.pool.query(`DELETE FROM cb_equipment_repairs WHERE id=$1`, [id]);
+  }
 }
 
 function publicFromLocal(row) {
@@ -293,8 +362,12 @@ function publicFromLocal(row) {
     notes: equipment.notes || '',
     amount: equipment.cost ?? null,
     vendor: equipment.vendor || '',
+    type: repairTypeOf(equipment),
+    status: repairStatusOf(equipment),
+    reporter: String(equipment.reporter || ''),
     source: 'companybrain',
     syncStatus: row.sync_status,
+    syncAction: row.sync_action || 'upsert',
     syncError: row.sync_error || '',
   };
 }
@@ -311,8 +384,12 @@ function publicFromRemote(machine, repair, vendorText) {
     notes: String(repair.notes || ''),
     amount: typeof repair.cost === 'number' && Number.isFinite(repair.cost) ? repair.cost : null,
     vendor: vendorText,
+    type: repairTypeOf(repair),
+    status: repairStatusOf(repair),
+    reporter: String(repair.reporter || ''),
     source: 'equipment',
     syncStatus: 'synced',
+    syncAction: 'upsert',
     syncError: '',
   };
 }
@@ -328,25 +405,69 @@ export async function loadLayout(equipment) {
   }
 }
 
+async function hold(repairs, row, error) {
+  const message = error instanceof Error && error.message ? error.message : '寫入設備系統失敗';
+  if (equipmentRetryable(error)) {
+    const latest = await repairs.get(row.id);
+    await repairs.markPending(row.id, message, retryDelayMs((latest?.attempts || 0) + 1));
+    return {status: 'pending', offline: error.code !== 'unconfigured', message};
+  }
+  await repairs.markError(row.id, message);
+  return {status: 'error', offline: false, message};
+}
+
+async function dropPreviousMachine(repairs, equipment, row) {
+  const previous = row.payload?.previousEquipmentId;
+  if (!previous || previous === row.equipment_id) return;
+  try {
+    await equipment.deleteRepair(previous, row.id);
+  } catch (error) {
+    if (error?.code !== 'not_found') throw error;
+  }
+  await repairs.clearPrevious(row.id);
+}
+
 export async function syncOne(repairs, equipment, row) {
+  if (row.sync_action === 'delete') {
+    if (!row.on_equipment) {
+      await repairs.remove(row.id);
+      return {status: 'deleted', offline: false};
+    }
+    try {
+      await equipment.deleteRepair(row.equipment_id, row.id);
+      await dropPreviousMachine(repairs, equipment, row);
+      await repairs.remove(row.id);
+      return {status: 'deleted', offline: false};
+    } catch (error) {
+      if (error?.code === 'not_found') {
+        await repairs.remove(row.id);
+        return {status: 'deleted', offline: false};
+      }
+      return hold(repairs, row, error);
+    }
+  }
   const record = row.payload?.equipment;
   if (!record) {
     await repairs.markError(row.id, '這筆維修內容不完整');
     return {status: 'error', offline: false};
   }
   try {
-    await equipment.saveRepair(row.equipment_id, record);
+    if (row.on_equipment) {
+      try {
+        await equipment.updateRepair(row.equipment_id, record);
+      } catch (error) {
+        if (error?.code !== 'not_found') throw error;
+        await equipment.saveRepair(row.equipment_id, record);
+      }
+    } else {
+      await equipment.saveRepair(row.equipment_id, record);
+    }
+    await repairs.markRemote(row.id);
+    await dropPreviousMachine(repairs, equipment, row);
     await repairs.markSynced(row.id);
     return {status: 'synced', offline: false};
   } catch (error) {
-    const message = error instanceof Error && error.message ? error.message : '寫入設備系統失敗';
-    if (equipmentRetryable(error)) {
-      const latest = await repairs.get(row.id);
-      await repairs.markPending(row.id, message, retryDelayMs((latest?.attempts || 0) + 1));
-      return {status: 'pending', offline: error.code !== 'unconfigured', message};
-    }
-    await repairs.markError(row.id, message);
-    return {status: 'error', offline: false, message};
+    return hold(repairs, row, error);
   }
 }
 
@@ -393,13 +514,18 @@ async function invoicesForOrg(pool, orgId) {
 
 export function mergeRepairs({localRows, machines, org, organizations, invoices = []}) {
   const byId = new Map();
-  for (const row of localRows) byId.set(row.id, publicFromLocal(row));
+  const known = new Set();
+  for (const row of localRows) {
+    known.add(row.id);
+    if ((row.sync_action || 'upsert') === 'delete' && row.sync_status !== 'error') continue;
+    byId.set(row.id, publicFromLocal(row));
+  }
   for (const machine of machines) {
     for (const repair of machine.repairs) {
       if (typeof repair?.id !== 'string' || !repair.id) continue;
       const vendorText = String(repair.vendor || '').trim() || machine.vendor || '';
       if (matchVendorOrg(vendorText, organizations) !== org.id) continue;
-      if (byId.has(repair.id)) continue;
+      if (known.has(repair.id) || byId.has(repair.id)) continue;
       byId.set(repair.id, publicFromRemote(machine, repair, vendorText));
     }
   }
@@ -411,7 +537,7 @@ export function mergeRepairs({localRows, machines, org, organizations, invoices 
   }
   return {
     repairs,
-    unlinkedInvoices: invoices.filter((item) => !item.repairId || !byId.has(item.repairId)),
+    unlinkedInvoices: invoices.filter((item) => !item.repairId || !known.has(item.repairId)),
   };
 }
 
@@ -446,6 +572,76 @@ export async function createVendorRepair({repairs, equipment, org, input, actor,
   };
 }
 
+function remoteOwnedBy(found, org, organizations) {
+  if (!found) return false;
+  return matchVendorOrg(found.vendorText, organizations) === org.id;
+}
+
+export async function updateVendorRepair({repairs, equipment, org, organizations, id, input, actor, now}) {
+  const layout = await loadLayout(equipment);
+  let row = await repairs.get(id);
+  if (row?.sync_action === 'delete') throw new AppError(400, '這筆正在刪除，請稍後再改');
+  if (row && row.org_id !== org.id) throw new AppError(400, '這筆維修不是這家廠商的');
+  let existing = row?.payload?.equipment || null;
+  let remoteMachineId = null;
+  if (!row) {
+    const found = layout.online ? findRepairInLayout(layout.machines, id) : null;
+    if (!remoteOwnedBy(found, org, organizations)) throw new AppError(layout.online ? 404 : 400, layout.online ? '找不到這筆維修' : '設備系統連不上，這筆還沒寫進公司大腦，暫時不能改');
+    existing = found.repair;
+    remoteMachineId = found.machine.id;
+  }
+  const draft = buildRepairRecord({...input, idempotencyKey: id}, {org, actor, now, existing});
+  if (layout.online && !layout.machines.some((machine) => machine.id === draft.equipmentId)) {
+    throw new AppError(400, '設備系統沒有這台機器，請重新選擇');
+  }
+  let previousEquipmentId = null;
+  if (row?.on_equipment) {
+    const currentRemote = row.payload?.previousEquipmentId || row.equipment_id;
+    previousEquipmentId = currentRemote !== draft.equipmentId ? currentRemote : null;
+  } else if (!row && remoteMachineId && remoteMachineId !== draft.equipmentId) {
+    previousEquipmentId = remoteMachineId;
+  }
+  if (row) await repairs.replaceContent(row.id, {...draft, previousEquipmentId});
+  else await repairs.insertExisting({...draft, previousEquipmentId}, {onEquipment: true});
+  const savedRow = await repairs.get(id);
+  await syncOne(repairs, equipment, savedRow);
+  const saved = await repairs.get(id);
+  return {
+    repair: publicFromLocal(saved),
+    message: saved.sync_status === 'synced' ? '已更新這家設備商，也更新設備系統。' : (saved.sync_error || '已先改在這家設備商，設備系統稍後會再試。'),
+  };
+}
+
+export async function deleteVendorRepair({repairs, equipment, org, organizations, id, actor}) {
+  const layout = await loadLayout(equipment);
+  let row = await repairs.get(id);
+  if (row && row.org_id !== org.id) throw new AppError(400, '這筆維修不是這家廠商的');
+  if (!row) {
+    const found = layout.online ? findRepairInLayout(layout.machines, id) : null;
+    if (!remoteOwnedBy(found, org, organizations)) throw new AppError(layout.online ? 404 : 400, layout.online ? '找不到這筆維修' : '設備系統連不上，這筆還沒寫進公司大腦，暫時不能刪');
+    const equipmentRecord = {...found.repair, id};
+    row = await repairs.insertExisting({
+      id,
+      orgId: org.id,
+      equipmentId: found.machine.id,
+      equipmentName: found.machine.name,
+      idempotencyKey: id,
+      equipment: equipmentRecord,
+      actor: actor || 'admin',
+    }, {onEquipment: true, action: 'delete'});
+  } else if (!row.on_equipment) {
+    await repairs.remove(row.id);
+    return {ok: true, message: '已刪除。'};
+  } else {
+    await repairs.markDeleting(row.id);
+    row = await repairs.get(id);
+  }
+  const result = await syncOne(repairs, equipment, row);
+  if (result.status === 'deleted') return {ok: true, message: '已刪除，設備系統上的同一筆也刪了。'};
+  if (result.status === 'pending') return {ok: true, message: '已從這家設備商刪除，設備系統稍後會再刪。'};
+  return {ok: true, message: result.message || '刪除沒有完成，請再試一次。'};
+}
+
 export async function retryVendorRepair({repairs, equipment, id}) {
   const row = await repairs.get(id);
   if (!row) throw new AppError(404, '找不到這筆維修');
@@ -455,6 +651,7 @@ export async function retryVendorRepair({repairs, equipment, id}) {
     await syncOne(repairs, equipment, again);
   }
   const saved = await repairs.get(id);
+  if (!saved) return {ok: true, repair: null, message: '已刪除，設備系統上的同一筆也刪了。'};
   return {repair: publicFromLocal(saved), message: saved.sync_status === 'synced' ? '已寫入設備系統。' : (saved.sync_error || '設備系統仍連不上，已保留這筆，稍後會再試。')};
 }
 

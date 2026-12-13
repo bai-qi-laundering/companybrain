@@ -13,8 +13,9 @@
   .repair-form input,.repair-form select,.repair-form textarea{width:100%;box-sizing:border-box;margin-top:4px;border:1px solid var(--line);border-radius:6px;padding:10px 12px;font-size:16px;background:#fff;color:var(--ink);min-height:44px}
   .repair-form textarea{min-height:88px;line-height:1.45}
   .repair-actions{display:flex;gap:8px}
-  .repair-actions button{flex:1;min-height:44px;border-radius:6px;border:1px solid var(--line);background:#fff}
+  .repair-actions button{flex:1;min-height:44px;border-radius:6px;border:1px solid var(--line);background:#fff;font-size:16px}
   .repair-actions .primary{background:var(--green);color:#fff;border-color:var(--green)}
+  .repair-actions .danger{color:#9d4930}
   .repair-banner{background:#fff6e0;border-left:3px solid var(--ochre);padding:8px 10px;border-radius:4px;font-size:14px;margin:0 0 12px}
   .repair-card{border:1px solid var(--line);border-radius:8px;padding:12px;margin:10px 0;background:#fff}
   .repair-card h3{font-size:16px;margin:0 0 6px}
@@ -24,7 +25,8 @@
   .repair-status.ok{background:#e5f6ea}
   .repair-status.wait{background:#fff6e0}
   .repair-status.bad{background:#fde8e8;color:#a33}
-  .repair-card button{min-height:44px;margin-top:8px;border:1px solid var(--line);border-radius:6px;padding:8px 12px;background:#fff}
+  .repair-card .repair-actions{margin-top:10px}
+  .repair-card button{min-height:44px;margin-top:8px;border:1px solid var(--line);border-radius:6px;padding:8px 12px;background:#fff;font-size:16px}
   .repair-invoice{font-size:14px;margin-top:6px}
   `;
   let ctx = {};
@@ -48,15 +50,16 @@
     const invoices = (repair.invoices || []).map((item) => `發票 ${esc(item.invoiceNumber || '（無號碼）')}・${esc(item.category || '')}${item.total != null ? '・' + esc(money(item.total)) + ' 元' : ''}`).join('<br>');
     return `<article class="repair-card">
       <h3>${esc(repair.date || '')}　${esc(repair.equipmentName || repair.equipmentId || '')}</h3>
-      <div>${statusLabel(repair)}</div>
+      <div>${statusLabel(repair)}<span class="repair-status">${esc(repair.type || '維修')}</span>${repair.status ? `<span class="repair-status wait">${esc(repair.status)}</span>` : ''}</div>
       <p>師傅：${esc(repair.technician || '—')}</p>
+      ${repair.reporter ? `<p>回報：${esc(repair.reporter)}</p>` : ''}
       <p>故障與處理：${esc(repair.issue || '—')}</p>
       ${repair.parts ? `<p>零件：${esc(repair.parts)}</p>` : ''}
       ${repair.notes ? `<p>備註：${esc(repair.notes)}</p>` : ''}
       <p class="repair-meta">${repair.amount == null ? '金額未填（不記入損益）' : '金額 ' + esc(money(repair.amount)) + ' 元（不記入損益，請用發票）'}</p>
       ${repair.syncError && repair.syncStatus !== 'synced' ? `<p class="repair-meta">${esc(repair.syncError)}</p>` : ''}
       ${invoices ? `<p class="repair-invoice">已對到：<br>${invoices}</p>` : ''}
-      ${repair.source === 'companybrain' && repair.syncStatus !== 'synced' ? `<button type="button" data-retry="${esc(repair.id)}">再試一次寫入設備系統</button>` : ''}
+      ${repair.syncAction === 'delete' ? `<button type="button" data-retry="${esc(repair.id)}">再試一次刪除</button>` : `<div class="repair-actions"><button type="button" data-edit="${esc(repair.id)}">編輯</button><button type="button" class="danger" data-delete="${esc(repair.id)}">刪除</button></div>${repair.source === 'companybrain' && repair.syncStatus !== 'synced' ? `<button type="button" data-retry="${esc(repair.id)}">再試一次寫入設備系統</button>` : ''}`}
     </article>`;
   }
 
@@ -82,49 +85,118 @@
         <label>維修日期<input type="date" name="date" required max="${esc(today())}" value="${esc(today())}"></label>
         <label>機台<select name="equipmentId" required><option value="">請選擇</option>${machines.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}${m.type ? '（' + esc(m.type) + '）' : ''}</option>`).join('')}</select></label>
         <label>維修師傅<input name="technician" required maxlength="100" placeholder="例如：方師父" autocomplete="name"></label>
+        <label>類型<select name="type"><option value="維修">維修</option><option value="故障">故障</option></select></label>
+        <label>狀態<select name="status"><option value="">（未標）</option><option>待修</option><option>處理中</option><option>已修復</option></select></label>
+        <label>回報人（選填）<input name="reporter" maxlength="100" placeholder="選填" autocomplete="name"></label>
         <label>故障與處理<textarea name="issue" required maxlength="4000" placeholder="例如：來廠維修 ICC 皮帶"></textarea></label>
         <label>更換零件<input name="parts" maxlength="2000" placeholder="未更換可留白"></label>
         <label>備註<textarea name="notes" maxlength="4000" placeholder="選填"></textarea></label>
         <label>金額（選填，不記入損益）<input name="amount" inputmode="decimal" type="number" min="0" step="0.01" placeholder="不知道可留白"></label>
-        <div class="repair-actions"><button class="primary" type="submit">儲存維修紀錄</button></div>
+        <div class="repair-actions"><button class="primary" type="submit">儲存維修紀錄</button><button type="button" data-cancel hidden>取消編輯</button></div>
       </form>
       <h3 style="margin:18px 0 0">紀錄</h3>
       <div id="repair-list">${repairs.map(card).join('') || '<p class="empty">還沒有對到這家的維修紀錄。</p>'}</div>
       ${unlinked.length ? `<h3 style="margin:18px 0 8px">尚未對到單筆維修的發票</h3>${unlinked.map((item) => `<p class="repair-invoice">${esc(item.date || '')} ${esc(item.invoiceNumber || '（無號碼）')}・${esc(item.category)}・${item.total == null ? '' : esc(money(item.total)) + ' 元'}${(item.machines || []).map((m) => esc(m.name)).filter(Boolean).join('、')}</p>`).join('')}` : ''}`;
     const form = $('#repair-form', root);
+    const byId = new Map(repairs.map((item) => [item.id, item]));
     let idempotencyKey = null;
+    let editingId = null;
     let sending = false;
+    const submitButton = form.querySelector('[type="submit"]');
+    const cancelButton = form.querySelector('[data-cancel]');
+    function payloadFromForm() {
+      const el = form.elements;
+      const machine = machines.find((item) => item.id === el.equipmentId.value);
+      return {
+        orgId,
+        equipmentId: el.equipmentId.value,
+        equipmentName: machine?.name || el.equipmentId.selectedOptions?.[0]?.textContent?.replace(/（[^）]*）$/, '') || el.equipmentId.value,
+        date: el.date.value,
+        technician: el.technician.value,
+        issue: el.issue.value,
+        parts: el.parts.value,
+        notes: el.notes.value,
+        amount: el.amount.value === '' ? null : Number(el.amount.value),
+        type: el.type.value,
+        status: el.status.value,
+        reporter: el.reporter.value,
+      };
+    }
+    function resetForm() {
+      editingId = null;
+      form.reset();
+      form.elements.date.value = today();
+      form.elements.type.value = '維修';
+      submitButton.textContent = '儲存維修紀錄';
+      cancelButton.hidden = true;
+    }
+    cancelButton.onclick = () => resetForm();
     form.onsubmit = async (event) => {
       event.preventDefault();
       if (sending) return;
       const el = form.elements;
       if (!el.equipmentId.value) { ctx.notify?.('請選擇機台'); return; }
       sending = true;
-      idempotencyKey ||= (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
-      const button = form.querySelector('[type="submit"]');
-      button.disabled = true;
+      const editing = editingId;
+      if (!editing) idempotencyKey ||= (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
+      submitButton.disabled = true;
       try {
-        const machine = machines.find((item) => item.id === el.equipmentId.value);
-        const result = await ctx.api('/api/equipment-repairs', 'POST', {
-          orgId,
-          idempotencyKey,
-          equipmentId: el.equipmentId.value,
-          equipmentName: machine?.name || el.equipmentId.value,
-          date: el.date.value,
-          technician: el.technician.value,
-          issue: el.issue.value,
-          parts: el.parts.value,
-          notes: el.notes.value,
-          amount: el.amount.value === '' ? null : Number(el.amount.value),
-        });
+        const body = payloadFromForm();
+        const result = editing
+          ? await ctx.api('/api/equipment-repairs/' + encodeURIComponent(editing), 'PUT', body)
+          : await ctx.api('/api/equipment-repairs', 'POST', {...body, idempotencyKey});
         idempotencyKey = null;
         ctx.notify?.(result.message || '已儲存');
         await draw(root);
       } catch (error) {
         ctx.notify?.(error.message || '儲存失敗');
-        button.disabled = false;
+        submitButton.disabled = false;
       } finally { sending = false; }
     };
+    $$('[data-edit]', root).forEach((button) => {
+      button.onclick = () => {
+        const repair = byId.get(button.dataset.edit);
+        if (!repair) return;
+        const select = form.elements.equipmentId;
+        if (repair.equipmentId && ![...select.options].some((option) => option.value === repair.equipmentId)) {
+          const option = document.createElement('option');
+          option.value = repair.equipmentId;
+          option.textContent = repair.equipmentName || repair.equipmentId;
+          select.appendChild(option);
+        }
+        editingId = repair.id;
+        form.elements.date.value = repair.date || today();
+        form.elements.equipmentId.value = repair.equipmentId || '';
+        form.elements.technician.value = repair.technician || '';
+        form.elements.type.value = repair.type === '故障' ? '故障' : '維修';
+        form.elements.status.value = repair.status || '';
+        form.elements.reporter.value = repair.reporter || '';
+        form.elements.issue.value = repair.issue || '';
+        form.elements.parts.value = repair.parts || '';
+        form.elements.notes.value = repair.notes || '';
+        form.elements.amount.value = repair.amount == null ? '' : repair.amount;
+        submitButton.textContent = '儲存修改';
+        cancelButton.hidden = false;
+        form.scrollIntoView({block: 'start'});
+      };
+    });
+    $$('[data-delete]', root).forEach((button) => {
+      button.onclick = async () => {
+        if (sending) return;
+        if (!window.confirm('確定刪除這筆維修紀錄？設備系統上的同一筆也會一併刪除。')) return;
+        sending = true;
+        button.disabled = true;
+        try {
+          const result = await ctx.api('/api/equipment-repairs/' + encodeURIComponent(button.dataset.delete), 'DELETE', {orgId});
+          ctx.notify?.(result.message || '已刪除');
+          await draw(root);
+        } catch (error) {
+          ctx.notify?.(error.message || '刪除失敗');
+          button.disabled = false;
+          sending = false;
+        }
+      };
+    });
     $$('[data-retry]', root).forEach((button) => {
       button.onclick = async () => {
         button.disabled = true;
