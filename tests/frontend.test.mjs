@@ -235,10 +235,13 @@ test('customer org detail has an 帳務 tab and vendor remit panel stays', async
   assert.match(vendor, /id="fin-org-pay"/);
   assert.match(vendor, /data-org="equipment"/);
   assert.doesNotMatch(vendor, /data-tab="帳務"/);
+  assert.match(vendor, /data-tab="維修紀錄"/);
+  assert.match(vendor, /id="repair-teaser"/);
   assert.doesNotMatch(vendor, /id="client-finance"/);
   run("selected='nikko'; view='clients'; tab='總覽'; render()");
   const overview = c.$('#content').innerHTML;
   assert.match(overview, /data-tab="帳務"/);
+  assert.doesNotMatch(overview, /data-tab="維修紀錄"/);
   assert.doesNotMatch(overview, /id="fin-org-pay"/);
   assert.doesNotMatch(overview, /id="client-finance"/);
   run("tab='帳務'; render()");

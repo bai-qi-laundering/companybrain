@@ -187,7 +187,7 @@ async function intake({part, store, fin, inbox, hr, config, classify, extract, a
   return publicDoc(row);
 }
 
-export async function handleInbox(req, res, {store, hr, session, method, path: p, config, classify, extract, sheet}) {
+export async function handleInbox(req, res, {store, hr, session, method, path: p, config, classify, extract, sheet, repairLinks = null}) {
   const fin = store.finance || (store.finance = new FinanceStore(store.pool));
   if (!store.financeReady) { await fin.ensure(); store.financeReady = true; }
   const inbox = store.inbox || (store.inbox = new InboxStore(store.pool));
@@ -326,7 +326,7 @@ export async function handleInbox(req, res, {store, hr, session, method, path: p
     if (!docType) throw new AppError(400, '請選擇文件種類');
     const route = routeOf(docType);
     let out;
-    if (route === 'finance') out = await confirmFinance({store, fin, inbox, doc, body: {...body, docType}, actor});
+    if (route === 'finance') out = await confirmFinance({store, fin, inbox, doc, body: {...body, docType}, actor, repairLinks});
     else if (route === 'card') out = await confirmCard({store, fin, inbox, doc, body, actor});
     else if (route === 'hr' && docType === '存摺' && filingVendorPassbook(body)) out = await confirmVendorPassbook({store, fin, inbox, doc, body, config, extract, actor});
     else {
@@ -341,10 +341,11 @@ export async function handleInbox(req, res, {store, hr, session, method, path: p
   return false;
 }
 
-async function confirmFinance({store, fin, inbox, doc, body, actor}) {
+async function confirmFinance({store, fin, inbox, doc, body, actor, repairLinks = null}) {
   const d = await ensureOnNas({fin, inbox, doc});
   const state = await store.read();
   const fields = editedFields(body, d.fields?.docType && DOC_TYPES.includes(d.fields.docType) ? d.fields : {}, state.organizations || [], await fin.companies());
+  if (repairLinks) await repairLinks(fields, state.organizations || []);
   const storedPath = await fileDocument({store, doc: d, fields, organizations: state.organizations || []});
   await fin.update(d.id, {status: 'filed', fields, stored_path: storedPath, questions: [], filed_at: new Date().toISOString(), error: null});
   await inbox.setDoc(d.id, {route: 'finance', pii: false, target: {type: 'finance', storedPath}});

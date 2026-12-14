@@ -2,7 +2,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 if [ -e settings.env ]; then
-  echo 'settings.env 已存在，未覆蓋。'
+  if ! grep -q '^EQUIPMENT_API_URL=' settings.env; then
+    printf '\n# 設備系統維修紀錄。金鑰只放 NAS，不要貼到網頁。\nEQUIPMENT_API_URL=\nEQUIPMENT_API_KEY=\n' >> settings.env
+    echo 'settings.env 已存在。已補上空白的 EQUIPMENT_API_URL 與 EQUIPMENT_API_KEY，請再填設備系統位址。'
+  else
+    echo 'settings.env 已存在，未覆蓋。'
+  fi
   exit 0
 fi
 umask 077

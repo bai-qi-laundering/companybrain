@@ -126,3 +126,5 @@ sudo docker compose --project-name companybrain --env-file settings.env exec -T 
 ## 收件匣
 
 上傳與待確認已移到左側「收件匣」（見 [INBOX.md](INBOX.md)）；舊的 `POST /api/finance/inbox` 仍可用。財務頁保留已歸檔、損益表、設定（含 Excel 匯入）。
+
+收件匣確認發票時，科目若是「機器修繕費」或「零件、備品」，可以選這張是修哪一台（可多台），也可以對到該廠商的一筆維修紀錄。這只寫在憑證上供對帳。設備商頁面手填的維修金額不會產生損益項目；有勾計入損益時，仍只認這張發票的金額。
