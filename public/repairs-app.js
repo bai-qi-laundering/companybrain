@@ -28,6 +28,9 @@
   .repair-card .repair-actions{margin-top:10px}
   .repair-card button{min-height:44px;margin-top:8px;border:1px solid var(--line);border-radius:6px;padding:8px 12px;background:#fff;font-size:16px}
   .repair-invoice{font-size:14px;margin-top:6px}
+  .repair-photos{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .repair-photos a{display:block;width:96px;height:96px;border-radius:8px;overflow:hidden;border:1px solid var(--line);background:#eef2ee}
+  .repair-photos img{width:100%;height:100%;object-fit:cover}
   `;
   let ctx = {};
 
@@ -46,6 +49,16 @@
     return '<span class="repair-status wait">已記在廠商，設備系統待寫入</span>';
   }
 
+  function photosHtml(repair) {
+    const photos = (Array.isArray(repair.photos) ? repair.photos : []).filter((photo) => photo && /^https?:\/\//.test(photo.url));
+    if (!photos.length) return '';
+    return `<div class="repair-photos">${photos.map((photo, index) => {
+      const url = esc(photo.url);
+      const thumb = esc(/^https?:\/\//.test(photo.thumbnailUrl || '') ? photo.thumbnailUrl : photo.url);
+      return `<a href="${url}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"><img alt="照片 ${index + 1}" src="${thumb}" referrerpolicy="no-referrer"></a>`;
+    }).join('')}</div>`;
+  }
+
   function card(repair) {
     const invoices = (repair.invoices || []).map((item) => `發票 ${esc(item.invoiceNumber || '（無號碼）')}・${esc(item.category || '')}${item.total != null ? '・' + esc(money(item.total)) + ' 元' : ''}`).join('<br>');
     return `<article class="repair-card">
@@ -54,6 +67,7 @@
       <p>師傅：${esc(repair.technician || '—')}</p>
       ${repair.reporter ? `<p>回報：${esc(repair.reporter)}</p>` : ''}
       <p>故障與處理：${esc(repair.issue || '—')}</p>
+      ${photosHtml(repair)}
       ${repair.parts ? `<p>零件：${esc(repair.parts)}</p>` : ''}
       ${repair.notes ? `<p>備註：${esc(repair.notes)}</p>` : ''}
       <p class="repair-meta">${repair.amount == null ? '金額未填（不記入損益）' : '金額 ' + esc(money(repair.amount)) + ' 元（不記入損益，請用發票）'}</p>

@@ -349,6 +349,31 @@ export class RepairStore {
   }
 }
 
+const PHOTO_URL = /^https?:\/\/\S+$/i;
+
+/** Keep only absolute photo links. Older equipment backends omit photos; bad values are dropped. */
+export function publicPhotos(repair) {
+  if (!Array.isArray(repair?.photos)) return [];
+  const photos = [];
+  const seen = new Set();
+  for (const photo of repair.photos) {
+    if (!photo || typeof photo !== 'object') continue;
+    const url = String(photo.url || '').trim();
+    if (!PHOTO_URL.test(url) || url.length > 2000 || /[<>"']/.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    const item = {id: String(photo.id || '').slice(0, 80) || 'photo-' + (photos.length + 1), url};
+    const thumb = String(photo.thumbnailUrl || '').trim();
+    if (PHOTO_URL.test(thumb) && thumb.length <= 2000 && !/[<>"']/.test(thumb)) item.thumbnailUrl = thumb;
+    const createdAt = String(photo.createdAt || '').trim();
+    if (createdAt) item.createdAt = createdAt.slice(0, 40);
+    const by = String(photo.by || '').trim();
+    if (by) item.by = by.slice(0, 100);
+    photos.push(item);
+    if (photos.length >= 30) break;
+  }
+  return photos;
+}
+
 function publicFromLocal(row) {
   const equipment = row.payload?.equipment || {};
   return {
@@ -365,6 +390,7 @@ function publicFromLocal(row) {
     type: repairTypeOf(equipment),
     status: repairStatusOf(equipment),
     reporter: String(equipment.reporter || ''),
+    photos: [],
     source: 'companybrain',
     syncStatus: row.sync_status,
     syncAction: row.sync_action || 'upsert',
@@ -387,6 +413,7 @@ function publicFromRemote(machine, repair, vendorText) {
     type: repairTypeOf(repair),
     status: repairStatusOf(repair),
     reporter: String(repair.reporter || ''),
+    photos: publicPhotos(repair),
     source: 'equipment',
     syncStatus: 'synced',
     syncAction: 'upsert',
@@ -525,7 +552,12 @@ export function mergeRepairs({localRows, machines, org, organizations, invoices 
       if (typeof repair?.id !== 'string' || !repair.id) continue;
       const vendorText = String(repair.vendor || '').trim() || machine.vendor || '';
       if (matchVendorOrg(vendorText, organizations) !== org.id) continue;
-      if (known.has(repair.id) || byId.has(repair.id)) continue;
+      const photos = publicPhotos(repair);
+      if (known.has(repair.id) || byId.has(repair.id)) {
+        const current = byId.get(repair.id);
+        if (current && photos.length) current.photos = photos;
+        continue;
+      }
       byId.set(repair.id, publicFromRemote(machine, repair, vendorText));
     }
   }

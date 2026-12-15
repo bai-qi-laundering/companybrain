@@ -403,6 +403,61 @@ test('invoice confirmation can name machines and a repair without posting the re
   } finally { await ctx.stop(); }
 });
 
+test('repair pages keep every equipment photo and drop missing or unsafe ones', async () => {
+  const ctx = await boot();
+  try {
+    const access = 'cd'.repeat(32);
+    const url = 'https://files.example/api/photos/1?access=' + access;
+    const thumb = 'https://files.example/api/photos/1/thumb?access=' + access;
+    const remote = ctx.state.layout.positions.find((item) => item.id === 'ICC-1').repairs[0];
+    remote.photos = [
+      {id: 'p1', url, thumbnailUrl: thumb, createdAt: '2026-12-01T01:00:00.000Z', by: '方師父'},
+      {id: 'bad', url: 'javascript:alert(1)'},
+      {id: 'dup', url},
+    ];
+    const listed = await (await ctx.api('/api/equipment-repairs?orgId=' + MANTON)).json();
+    const shown = listed.repairs.find((item) => item.id === ctx.remoteId);
+    assert.equal(shown.photos.length, 1);
+    assert.equal(shown.photos[0].id, 'p1');
+    assert.equal(shown.photos[0].url, url);
+    assert.equal(shown.photos[0].thumbnailUrl, thumb);
+    assert.equal(shown.photos[0].by, '方師父');
+    assert.equal(JSON.stringify(listed).includes(KEY), false);
+    const dashin = await (await ctx.api('/api/equipment-repairs?orgId=' + DASHIN)).json();
+    assert.deepEqual(dashin.repairs[0].photos, []);
+    const created = await (await ctx.api('/api/equipment-repairs', 'POST', repairBody())).json();
+    const saved = ctx.state.layout.positions.find((item) => item.id === 'ICC-1').repairs.find((item) => item.id === created.repair.id);
+    const localUrl = 'https://files.example/api/photos/9?access=' + access;
+    saved.photos = [{id: 'p9', url: localUrl, thumbnailUrl: thumb, createdAt: '2026-12-02T01:00:00.000Z', by: '方師父'}];
+    const again = await (await ctx.api('/api/equipment-repairs?orgId=' + MANTON)).json();
+    assert.equal(again.repairs.find((item) => item.id === created.repair.id).photos[0].url, localUrl);
+    const script = await (await ctx.api('/repairs-app.js')).text();
+    assert.match(script, /repair-photos/);
+    assert.match(script, /referrerpolicy="no-referrer"/);
+    const page = await (await ctx.api('/')).text();
+    assert.match(page, /fillQuestionAnswer/);
+  } finally { await ctx.stop(); }
+});
+
+test('equipment layout fetches are reused for a few seconds', async () => {
+  let calls = 0;
+  const client = createEquipmentClient({
+    baseUrl: 'http://equipment.test',
+    apiKey: KEY,
+    fetchImpl: async (url, options) => {
+      calls += 1;
+      assert.equal(options.headers.Authorization, 'Bearer ' + KEY);
+      assert.equal(url, 'http://equipment.test/api/layout');
+      return Response.json({positions: []});
+    },
+  });
+  await client.listLayout();
+  await client.listLayout();
+  assert.equal(calls, 1);
+  await client.listLayout({fresh: true});
+  assert.equal(calls, 2);
+});
+
 test('every repair can be edited and deleted, including ones read from the equipment system', async () => {
   const ctx = await boot({mode: 'http'});
   try {

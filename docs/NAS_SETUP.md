@@ -201,6 +201,8 @@ EQUIPMENT_API_KEY=
 
 每筆維修紀錄都可以編輯或刪除（刪除會再問一次）。改動會寫回設備系統：有 `PUT /api/repairs/:equipmentId/:id` 與 `DELETE /api/repairs/:equipmentId/:id` 時立刻同步；若設備系統還沒更新、這兩個網址回 404 或 405，改動先留在這家設備商，之後自動再試。從設備系統讀回來的紀錄也一樣可以改、可以刪。類型（故障／維修，沒寫視為維修）和狀態（待修、處理中、已修復）會顯示在紀錄上。
 
+設備系統若在故障或維修上附了照片，這頁會顯示縮圖，點開就是原圖。網頁「AI 詢問」和 LINE 問到該機台、故障或維修時，會列出該筆全部照片連結。設備系統連不上、尚未設定網址，或那筆沒有照片時，回答照常，只是不附連結。不需要新的環境變數，也不改資料庫。更新後重新執行 `companybrain-start`（或在 `/volume1/docker/companybrain` 執行 `sh scripts/apply.sh`）。不要執行 `docker compose down -v`。
+
 ## 常見問題
 
 | 狀況 | 先檢查 |
