@@ -28,7 +28,7 @@ const config={origin,secure,key:env.GEMINI_API_KEY||'',model:env.GEMINI_MODEL||'
 if(!Number.isInteger(config.reminderHour)||config.reminderHour<0||config.reminderHour>23)throw new Error('LINE_REMINDER_HOUR must be 0..23');
 {const fin=new FinanceStore(store.pool);await fin.ensure();store.finance=fin;store.financeReady=true;startRevenueRefresh({fin});startInboxPurge({pool:store.pool});}
 try{await applyOrgKindFixes(store,{log:console.log});await syncLinkedFolderKinds(store,{log:console.log});}catch(err){console.error('Directory kind sync failed:',err.name);}
-const line=createLineService({store,config});await line.init();line.start();setInterval(()=>void line.db.purgeCameraPhotos().catch(err=>console.error('Camera photo cleanup failed:',err.name)),3600000).unref();
+const line=createLineService({store,config,equipment});await line.init();line.start();setInterval(()=>void line.db.purgeCameraPhotos().catch(err=>console.error('Camera photo cleanup failed:',err.name)),3600000).unref();
 const htmlPath=fileURLToPath(new URL('./public/index.html',import.meta.url));
 const publicDir=fileURLToPath(new URL('./public',import.meta.url));
 const server=http.createServer(createHandler({store,config,line,hr,htmlPath,publicDir,equipment}));

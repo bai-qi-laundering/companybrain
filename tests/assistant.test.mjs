@@ -5,7 +5,9 @@ import {createHmac} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {Store} from '../backend/store.mjs';
 import {createLineService} from '../backend/line.mjs';
-import {retrieve,answerQuestion,understand,catalogPriceQuery,catalogPriceAnswer,describeMedia,expirySummary,expiryText,taipeiDay} from '../backend/assistant.mjs';
+import {retrieve,answerQuestion,understand,catalogPriceQuery,catalogPriceAnswer,describeMedia,expirySummary,expiryText,taipeiDay,equipmentQuestion,selectEquipmentRepairs} from '../backend/assistant.mjs';
+import {lineMessages} from '../backend/line.mjs';
+import {createEquipmentClient} from '../backend/equipment-client.mjs';
 const require=createRequire(new URL('../backend/package.json',import.meta.url));
 const {PGlite}=require('@electric-sql/pglite');
 async function fixture(t,extra={}){
@@ -13,11 +15,11 @@ async function fixture(t,extra={}){
  const pool={async query(sql,params){if(!params&&sql.trim().includes(';'))return (await db.exec(sql)).at(-1);const r=await db.query(sql,params?.map(p=>Buffer.isBuffer(p)?p:p&&typeof p==='object'?JSON.stringify(p):p));return {...r,rowCount:r.rows.length||r.affectedRows||0}},async connect(){return {...this,release(){}}}};
  const store=new Store(pool);await store.init('admin1','abcdefghijklmnop');
  const messages=[],pushes=[];let calls=0,clock=new Date('2026-10-09T01:00:00Z'),pushStatus=200;
- const line=createLineService({store,config:{origin:'https://company.test',key:'key',model:'model',lineSecret:'secret',lineToken:'token',lineAllowedUsers:'only-old-user',lineAccess:'friends',...extra},now:()=>clock,
+ const line=createLineService({store,config:{origin:'https://company.test',key:'key',model:'model',lineSecret:'secret',lineToken:'token',lineAllowedUsers:'only-old-user',lineAccess:'friends',...extra},equipment:extra.equipment||null,now:()=>clock,
  ai:extra.ai||(extra.realAI?understand:async({text})=>{calls++;if(extra.failAI)throw new Error('AI temporarily unavailable');return text.includes('查詢')?{kind:'query',keywords:['客訴'],orgIds:[],warnings:[]}:{kind:'record',orgId:'baiqi',date:'2026-10-09',type:'一般紀錄',title:text.slice(0,80),note:text.slice(0,8000),warnings:[]}}),
  mediaAI:async({type})=>({text:extra.longMedia?'字'.repeat(8000):type==='audio'?'2026/10/9紀錄秘書出差':'枕套有污漬',uncertain:Boolean(extra.mediaUncertain)}),
  answerAI:extra.answerAI||(extra.realAI?answerQuestion:async()=>({answer:'依據公司紀錄',sources:[{id:'r1',date:'2026-10-09',title:'客訴',url:'https://company.test/?record=r1'}]})),
- fetchImpl:async(url,opts)=>{if(url.includes('/profile/'))return Response.json({displayName:url.includes('manager')?'經理':'秘書'});if(url.includes('api-data'))return new Response(Buffer.from('original attachment'),{headers:{'content-type':url.includes('/photo/')?'image/jpeg':'audio/mp4'}});const body=JSON.parse(opts.body);if(url.endsWith('/push')){pushes.push({body,key:opts.headers['X-Line-Retry-Key']});return new Response('',{status:pushStatus});}messages.push(body);return new Response('',{status:200});}});
+ fetchImpl:async(url,opts)=>{if(String(url).includes('generativelanguage.googleapis.com')){const payload=typeof extra.gemini==='function'?await extra.gemini(url,opts):(extra.gemini||{answer:'資料庫紀錄',sourceIds:[]});return Response.json({candidates:[{content:{parts:[{text:JSON.stringify(payload)}]}}]});}if(url.includes('/profile/'))return Response.json({displayName:url.includes('manager')?'經理':'秘書'});if(url.includes('api-data'))return new Response(Buffer.from('original attachment'),{headers:{'content-type':url.includes('/photo/')?'image/jpeg':'audio/mp4'}});const body=JSON.parse(opts.body);if(url.endsWith('/push')){pushes.push({body,key:opts.headers['X-Line-Retry-Key']});return new Response('',{status:pushStatus});}messages.push(body);return new Response('',{status:200});}});
  await line.init();
  async function send(id,user='secretary',message={type:'text',text:'2026/10/9 紀錄'},type='message',timestamp=clock.getTime()){
   const event={type,source:{type:'user',userId:user},message,webhookEventId:id,replyToken:'reply-'+id,timestamp};const raw=Buffer.from(JSON.stringify({events:[event]}));const req=Readable.from([raw]);req.headers={'x-line-signature':createHmac('sha256','secret').update(raw).digest('base64')};await line.webhook(req);await line.tick();
@@ -178,4 +180,94 @@ test('a queued daily retry does not send a contract marked sent before delivery'
  f.setPushStatus(200);await f.line.reminderTick();assert.equal(f.pushes.length,1);
  await f.send('expiry','secretary',{type:'text',text:'查看到期'});
  assert.match(f.messages.at(-1).messages[0].text,/目前沒有/);
+});
+
+const ACCESS='cd'.repeat(32);
+const photoUrl=(id)=>'https://files.example/api/photos/'+id+'?access='+ACCESS;
+function faultLayout(photos){
+ return {positions:[{id:'ICC-1',name:'ICC',repairs:[
+  {id:'fault-1',date:'2026-12-01',type:'故障',issue:'皮帶斷裂',recorder:'方師父',vendor:'曼頓',photos},
+  {id:'fix-1',date:'2026-11-01',type:'維修',issue:'例行保養',photos:[{id:'keep',url:photoUrl('keep')}]},
+ ]},{id:'DRY-1',name:'烘乾機',repairs:[{id:'dry-1',date:'2026-10-02',type:'故障',issue:'軸承異音'}]}]};
+}
+function gemini(payload){
+ return async()=>Response.json({candidates:[{content:{parts:[{text:JSON.stringify(payload)}]}}]});
+}
+const emptyState={organizations:[],records:[],tasks:[]};
+const faultPlan={kind:'query',keywords:['ICC','故障'],orgIds:[],warnings:[]};
+
+test('equipment questions are detected without treating every photo question as a machine',()=>{
+ assert.equal(equipmentQuestion('ICC 故障照片',faultPlan),true);
+ assert.equal(equipmentQuestion('烘乾機壞了'),true);
+ assert.equal(equipmentQuestion('照片連結',{},[{text:'ICC 皮帶故障'}]),true);
+ assert.equal(equipmentQuestion('日航枕套照片'),false);
+ assert.equal(equipmentQuestion('老闆什麼時候去越南'),false);
+ const selected=selectEquipmentRepairs(faultLayout([{id:'p1',url:photoUrl('1')},{id:'p2',url:photoUrl('2')},{id:'bad',url:'javascript:alert(1)'}]).positions.map(row=>({...row,repairs:row.repairs})),'ICC 故障照片');
+ assert.deepEqual(selected.repairs.map(item=>item.id),['fault-1']);
+ assert.deepEqual(selected.repairs[0].photos,[photoUrl('1'),photoUrl('2')]);
+});
+
+test('an equipment answer lists every photo url and skips the layout unless the question needs it',async()=>{
+ const urls=[photoUrl('1'),photoUrl('2')];
+ let layouts=0,sent;
+ const equipment={configured:()=>true,async listLayout(){layouts++;return faultLayout(urls.map((url,index)=>({id:'p'+index,url,thumbnailUrl:url+'&thumb=1',createdAt:'2026-12-01T01:00:00.000Z',by:'方師父'})));}};
+ let system='';
+ const result=await answerQuestion({text:'ICC 故障照片',state:emptyState,plan:faultPlan,key:'key',model:'model',origin:'https://company.test',equipment,fetchImpl:async(url,options)=>{const body=JSON.parse(options.body);system=body.systemInstruction.parts[0].text;sent=JSON.parse(body.contents[0].parts[0].text);return gemini({answer:'資料庫紀錄\nICC 皮帶斷裂。\n'+urls[0],sourceIds:[]})();}});
+ assert.equal(layouts,1);
+ assert.match(system,/全部 photos/);
+ assert.deepEqual(sent.evidence.equipment[0].photos,urls);
+ assert.ok(result.answer.includes(urls[0])&&result.answer.includes(urls[1]));
+ assert.equal(result.answer.includes('javascript:'),false);
+ assert.deepEqual(result.photos,urls);
+ assert.equal(result.answer.split(urls[0]).length-1,1);
+ let ignored=0;
+ await answerQuestion({text:'老闆什麼時候去越南',state:{organizations:[{id:'baiqi',name:'百麒'}],records:[{id:'trip',org:'baiqi',date:'2026-11-07',title:'越南出差',note:'回國'}],tasks:[]},plan:{kind:'query',keywords:['越南'],orgIds:[],warnings:[]},key:'key',model:'model',origin:'https://company.test',equipment:{configured:()=>true,async listLayout(){ignored++;return {positions:[]};}},fetchImpl:gemini({answer:'資料庫紀錄\n2026-11-07 出發。',sourceIds:['R1']})});
+ assert.equal(ignored,0);
+ assert.equal(layouts,1);
+});
+
+test('equipment answers survive a down API, an old layout, and a failed model',async()=>{
+ const down={configured:()=>true,async listLayout(){const error=new Error('offline');error.code='offline';throw error;}};
+ const missed=await answerQuestion({text:'ICC 故障了嗎',state:emptyState,plan:faultPlan,key:'key',model:'model',origin:'https://company.test',equipment:down,fetchImpl:()=>{throw new Error('Gemini should not run');}});
+ assert.match(missed.answer,/連不上/);
+ assert.deepEqual(missed.photos,[]);
+ const bare=createEquipmentClient({baseUrl:''});
+ const unconfigured=await answerQuestion({text:'烘乾機故障',state:emptyState,plan:{kind:'query',keywords:['故障'],orgIds:[],warnings:[]},key:'key',model:'model',origin:'https://company.test',equipment:bare,fetchImpl:()=>{throw new Error('Gemini should not run');}});
+ assert.match(unconfigured.answer,/尚未連接/);
+ const urls=[photoUrl('1'),photoUrl('2')];
+ const equipment={configured:()=>true,async listLayout(){return faultLayout(urls.map((url,index)=>({id:'p'+index,url})));}};
+ const old=await answerQuestion({text:'烘乾機故障',state:emptyState,plan:{kind:'query',keywords:['烘乾機','故障'],orgIds:[],warnings:[]},key:'key',model:'model',origin:'https://company.test',equipment,fetchImpl:gemini({answer:'資料庫紀錄\n烘乾機軸承異音，沒有照片。',sourceIds:[]})});
+ assert.match(old.answer,/軸承異音/);
+ assert.equal(old.photos.length,0);
+ assert.equal(old.answer.includes('https://'),false);
+ const failed=await answerQuestion({text:'ICC 故障照片',state:emptyState,plan:faultPlan,key:'key',model:'model',origin:'https://company.test',equipment,fetchImpl:async()=>{throw new Error('gemini down');}});
+ assert.ok(urls.every(url=>failed.answer.includes(url)));
+ assert.deepEqual(failed.photos,urls);
+ const invented=await answerQuestion({text:'ICC 故障照片',state:emptyState,plan:faultPlan,key:'key',model:'model',origin:'https://company.test',equipment,fetchImpl:gemini({answer:'資料庫紀錄\nICC 皮帶斷裂。\nhttps://evil.example/nope',sourceIds:[]})});
+ assert.equal(invented.answer.includes('https://evil.example'),false);
+ assert.ok(urls.every(url=>invented.answer.includes(url)));
+});
+
+test('LINE keeps every equipment photo link after stripping and splits long replies',async t=>{
+ const urls=Array.from({length:30},(_,index)=>'https://fileserver.tailbb066f.ts.net:8443/api/repairs/photos/'+('00000000-0000-4000-8000-'+String(index).padStart(12,'0'))+'?access='+ACCESS);
+ const packed=lineMessages('資料庫紀錄\nICC 故障。\n'+urls.map(url=>'查看照片：'+url).join('\n')+'\n說明 https://secret.example/drop');
+ assert.ok(packed.length>=2);
+ assert.ok(packed.every(message=>message.length<=5000));
+ const packedBody=packed.join('\n');
+ assert.equal(packedBody.includes('https://secret.example'),false);
+ for(const url of urls)assert.equal(packed.some(message=>message.includes('查看照片：'+url)),true);
+ let calls=0;
+ const equipment={configured:()=>true,async listLayout(){calls++;return {positions:[{id:'ICC-1',name:'ICC',repairs:[{id:'fault-1',date:'2026-12-01',type:'故障',issue:'皮帶斷裂',photos:urls.map((url,index)=>({id:'p'+index,url}))}]}]};}};
+ const f=await fixture(t,{equipment,answerAI:answerQuestion,gemini:{answer:'資料庫紀錄\nICC 皮帶斷裂。\n'+urls[0],sourceIds:[]},ai:async({text})=>text.includes('故障')?{kind:'query',keywords:['ICC','故障'],orgIds:[],warnings:[]}:{kind:'query',keywords:['越南'],orgIds:[],warnings:[]}});
+ await f.send('fault-photos','secretary',{type:'text',text:'ICC 故障照片'});
+ const messages=f.messages.at(-1).messages;
+ assert.ok(messages.length>=2);
+ assert.ok(messages.every(message=>message.type==='text'&&message.text.length<=5000));
+ const body=messages.map(message=>message.text).join('\n');
+ for(const url of urls)assert.equal(body.includes('查看照片：'+url),true);
+ assert.ok(body.split('\n').filter(line=>/https?:\/\//.test(line)).every(line=>/^查看照片：https?:\/\//.test(line)));
+ assert.equal(calls,1);
+ await f.send('vietnam','secretary',{type:'text',text:'老闆什麼時候去越南'});
+ assert.equal(calls,1);
+ assert.equal(f.messages.at(-1).messages[0].text.includes('https://'),false);
 });
