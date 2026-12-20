@@ -2,6 +2,8 @@
 (function () {
   'use strict';
   const CATS = ['房務', '餐廳', '制服', '客衣', '其他'];
+  const COLS = {original: '原價', up: '漲價後', neg: '議價價', diff: '漲幅'};
+  const FONT_SCALES = {standard: 0.92, large: 1, xlarge: 1.14};
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const today = () => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date());
   const round1 = (n) => {
@@ -14,13 +16,28 @@
     const r = round1(n);
     return Math.abs(r - Math.round(r)) < 1e-9 ? String(Math.round(r)) : r.toFixed(1);
   };
+  const addDays = (ymd, days) => {
+    const [y, m, d] = String(ymd || '').split('-').map(Number);
+    if (!y || !m || !d) return '';
+    const dt = new Date(Date.UTC(y, m - 1, d + days));
+    return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+  };
   let ctx = {};
   let quotes = [];
   let current = null;
   let pane = 'edit';
   let dirty = false;
+  let previewMode = 'customer';
+  let previewZoom = 'fit';
+  let fontLevel = 'large';
+  let columns = ['original', 'up', 'neg', 'diff'];
+
+  function emptyItem(department) {
+    return {name: '', spec: '', unit: '件', price: '', note: '', department: department || '房務', neg: ''};
+  }
 
   function emptyQuote(orgName, category) {
+    const quoteDate = today();
     return {
       id: '',
       category: category || '房務',
@@ -32,8 +49,9 @@
         header: {
           companyName: orgName || '',
           clientTaxId: '',
-          quoteDate: today(),
-          validUntil: '',
+          quoteDate,
+          validUntil: addDays(quoteDate, 30),
+          validUntilManual: false,
           quoteNo: '',
           contact: '',
           phone: '',
@@ -45,18 +63,25 @@
           calcMode: 'original',
           pct: 0,
           negPct: 0,
+          previewMode: 'customer',
+          columns: columns.slice(),
         },
-        sections: [{department: category || '房務', items: [{name: '', spec: '', unit: '件', price: '', note: '', department: category || '房務'}]}],
+        sections: [{department: category || '房務', items: [emptyItem(category || '房務')]}],
       },
     };
   }
 
-  function unitPrice(item, header) {
+  function calcItem(item, header) {
     const original = round1(Number(item.price) || 0);
     const up = round1(original * (1 + (Number(header.pct) || 0) / 100));
-    if (header.calcMode === 'up') return up;
-    if (header.calcMode === 'neg') return item.neg === '' || item.neg == null ? up : round1(item.neg);
-    return original;
+    const diff = round1(up - original);
+    const neg = (item.neg === '' || item.neg == null) ? up : round1(Number(item.neg));
+    const unit = header.calcMode === 'up' ? up : header.calcMode === 'neg' ? neg : original;
+    return {original, up, diff, neg, unit};
+  }
+
+  function unitPrice(item, header) {
+    return calcItem(item, header).unit;
   }
 
   function collect(root) {
@@ -66,6 +91,7 @@
       clientTaxId: g('clientTaxId')?.value || '',
       quoteDate: g('quoteDate')?.value || today(),
       validUntil: g('validUntil')?.value || '',
+      validUntilManual: current?.payload?.header?.validUntilManual === true,
       quoteNo: g('quoteNo')?.value || '',
       contact: g('contact')?.value || '',
       phone: g('phone')?.value || '',
@@ -77,6 +103,8 @@
       calcMode: g('calcMode')?.value || 'original',
       pct: Number(g('pct')?.value || 0),
       negPct: Number(g('negPct')?.value || 0),
+      previewMode,
+      columns: columns.slice(),
     };
     const sections = Array.from(root.querySelectorAll('.quotation-section')).map((sec) => {
       const department = sec.querySelector('[name="department"]')?.value || current.category;
@@ -86,6 +114,7 @@
         unit: row.querySelector('[name="itemUnit"]')?.value || '件',
         price: row.querySelector('[name="itemPrice"]')?.value || '',
         note: row.querySelector('[name="itemNote"]')?.value || '',
+        neg: row.querySelector('[name="itemNeg"]')?.value || '',
         department,
       }));
       return {department, items};
@@ -100,24 +129,38 @@
     };
   }
 
+  function visibleCols() {
+    if (previewMode === 'customer') return ['unit'];
+    return columns.filter((key) => COLS[key]);
+  }
+
   function paperHtml(quote) {
     const header = quote.payload.header || {};
     const assets = window.QuotationAssets || {};
     const sections = quote.payload.sections || [];
+    const cols = visibleCols();
     let n = 0;
+    const head = previewMode === 'customer'
+      ? '<th>單價</th>'
+      : cols.map((key) => `<th>${COLS[key]}</th>`).join('');
     const body = sections.map((sec) => {
       const rows = (sec.items || []).filter((i) => i.name).map((item) => {
         n += 1;
-        const price = unitPrice(item, header);
-        return `<tr><td>${n}</td><td>${esc(item.name)}${item.spec ? '<div style="color:#5b6b7c;font-size:11px">' + esc(item.spec) + '</div>' : ''}</td><td>${esc(item.unit)}</td><td>${fmt(price)}</td><td>${esc(item.note)}</td></tr>`;
+        const c = calcItem(item, header);
+        const prices = previewMode === 'customer'
+          ? `<td>${fmt(c.unit)}</td>`
+          : cols.map((key) => `<td>${fmt(c[key])}</td>`).join('');
+        return `<tr><td>${n}</td><td>${esc(item.name)}${item.spec ? '<div style="color:#5b6b7c;font-size:11px">' + esc(item.spec) + '</div>' : ''}</td><td>${esc(item.unit)}</td>${prices}<td>${esc(item.note)}</td></tr>`;
       }).join('');
-      return `<div class="q-section-title">${esc(sec.department)}</div><table class="qtable"><thead><tr><th>項次</th><th>品名 / 規格</th><th>單位</th><th>單價</th><th>備註</th></tr></thead><tbody>${rows || '<tr><td colspan="5">尚未加入品項</td></tr>'}</tbody></table>`;
+      const span = 4 + (previewMode === 'customer' ? 1 : cols.length);
+      return `<div class="q-section-title">${esc(sec.department)}</div><table class="qtable"><thead><tr><th>項次</th><th>品名 / 規格</th><th>單位</th>${head}<th>備註</th></tr></thead><tbody>${rows || `<tr><td colspan="${span}">尚未加入品項</td></tr>`}</tbody></table>`;
     }).join('');
     const count = sections.reduce((a, s) => a + (s.items || []).filter((i) => i.name).length, 0);
-    return `<article class="q-paper" id="quotation-paper">
+    const modeLabel = previewMode === 'internal' ? '內部核價版' : '客戶正式版';
+    return `<article class="q-paper${previewMode === 'internal' ? ' internal' : ''}" id="quotation-paper">
       <div class="q-header">${assets.logo ? `<img class="logo" alt="百麒國際股份有限公司" src="${assets.logo}">` : ''}
         <div class="q-meta"><div>百麒國際股份有限公司</div><div>統一編號：96842769 ｜ 電話：(07) 375-6936</div><div>高雄市仁武區八德西路81巷63號</div></div></div>
-      <div class="q-title"><div class="zh">報 價 單</div><div class="en">QUOTATION</div></div>
+      <div class="q-title"><div class="zh">報 價 單</div><div class="en">QUOTATION</div><div class="q-mode">${modeLabel}</div></div>
       <div class="q-info">
         <table><caption>客戶資料</caption>
           <tr><th>客戶名稱</th><td>${esc(header.companyName)}</td></tr>
@@ -133,7 +176,7 @@
         </table>
       </div>
       ${body}
-      <div class="q-sum">共 ${count} 項 · 報價皆不含稅</div>
+      <div class="q-sum">共 ${count} 項 · 報價皆不含稅${previewMode === 'internal' ? ' · 漲幅＝漲價後－原價' : ''}</div>
       <div class="q-terms"><div>${esc(header.note || '※洗滌物品未列出者，以雙方議價訂定之。※本公司報價皆不含稅。')}</div>${assets.qr ? `<img alt="聯絡 QR" src="${assets.qr}">` : ''}</div>
     </article>`;
   }
@@ -152,28 +195,50 @@
         <label>統一編號<input name="clientTaxId" value="${esc(h.clientTaxId || '')}"></label>
         <label>報價日期<input name="quoteDate" type="date" value="${esc(h.quoteDate || today())}"></label>
         <label>有效期限<input name="validUntil" type="date" value="${esc(h.validUntil || '')}"></label>
+        <div class="quotation-wide quotation-inline-actions"><button type="button" data-recalc-date>依報價日重算有效期限（+30 天）</button></div>
         <label>聯絡人<input name="contact" value="${esc(h.contact || '')}"></label>
         <label>電話<input name="phone" value="${esc(h.phone || '')}"></label>
         <label>Email<input name="email" value="${esc(h.email || '')}"></label>
         <label>製表人<input name="preparer" value="${esc(h.preparer || '')}"></label>
         <label>計價方式<select name="calcMode"><option value="original"${h.calcMode === 'original' ? ' selected' : ''}>原價</option><option value="up"${h.calcMode === 'up' ? ' selected' : ''}>漲價</option><option value="neg"${h.calcMode === 'neg' ? ' selected' : ''}>議價</option></select></label>
         <label>漲幅 %<input name="pct" type="number" step="0.1" value="${esc(h.pct ?? 0)}"></label>
+        <div class="quotation-wide quotation-presets">
+          <button type="button" data-pct="5"${Number(h.pct) === 5 ? ' class="on"' : ''}>+5%</button>
+          <button type="button" data-pct="10"${Number(h.pct) === 10 ? ' class="on"' : ''}>+10%</button>
+          <button type="button" data-pct="15"${Number(h.pct) === 15 ? ' class="on"' : ''}>+15%</button>
+          <button type="button" data-pct="20"${Number(h.pct) === 20 ? ' class="on"' : ''}>+20%</button>
+          <button type="button" data-pct="0"${Number(h.pct) === 0 ? ' class="on"' : ''}>重設 0%</button>
+        </div>
+        <label>議價幅度 %（以原價為基準）<input name="negPct" type="number" step="0.1" value="${esc(h.negPct ?? 0)}"></label>
+        <div class="quotation-wide quotation-inline-actions">
+          <button type="button" data-fill-neg>套用議價幅度至全部品項</button>
+          <button type="button" data-clear-neg>議價改回跟隨漲價</button>
+        </div>
+        <p class="quotation-note quotation-wide">漲價＝原價 ×（1＋漲幅％），四捨五入至小數點後一位。議價空白時自動跟隨漲價；可逐項覆寫。</p>
         <label class="quotation-wide">備註<textarea name="headerNote">${esc(h.note || '')}</textarea></label>
         <input type="hidden" name="quoteNo" value="${esc(h.quoteNo || '')}">
         <input type="hidden" name="contactWindow" value="${esc(h.contactWindow || '黃彥銘')}">
         <input type="hidden" name="contactMobile" value="${esc(h.contactMobile || '0912-931609')}">
-        <input type="hidden" name="negPct" value="${esc(h.negPct ?? 0)}">
       </div>
       ${sections.map((sec, si) => `<div class="quotation-section" data-section="${si}">
         <label>部門／分類<input name="department" value="${esc(sec.department)}"></label>
-        ${(sec.items || []).map((item) => `<div class="quotation-item">
+        ${(sec.items || []).map((item, ii) => {
+          const c = calcItem(item, h);
+          return `<div class="quotation-item" data-item="${ii}">
           <label>品項<input name="itemName" value="${esc(item.name)}"></label>
           <label>規格／尺寸<input name="itemSpec" value="${esc(item.spec || '')}"></label>
           <label>單位<input name="itemUnit" value="${esc(item.unit || '件')}"></label>
-          <label>單價<input name="itemPrice" type="number" step="0.1" value="${esc(item.price ?? '')}"></label>
+          <label>原價<input name="itemPrice" type="number" step="0.1" value="${esc(item.price ?? '')}"></label>
+          <label>議價<input name="itemNeg" type="number" step="0.1" value="${esc(item.neg ?? '')}" placeholder="${fmt(c.up)}"></label>
           <label>備註<input name="itemNote" value="${esc(item.note || '')}"></label>
-          <button type="button" data-del-item>刪</button>
-        </div>`).join('')}
+          <div class="quotation-item-live"><span>漲價後 ${fmt(c.up)}</span><span>漲幅 ${fmt(c.diff)}</span><span>最終單價 ${fmt(c.unit)}</span></div>
+          <div class="quotation-item-moves">
+            <button type="button" data-move-item="up" title="上移">↑</button>
+            <button type="button" data-move-item="down" title="下移">↓</button>
+            <button type="button" data-del-item title="刪除">×</button>
+          </div>
+        </div>`;
+        }).join('')}
         <button type="button" data-add-item>＋ 品項</button>
       </div>`).join('')}
       <div class="quotation-actions">
@@ -182,10 +247,47 @@
         <button type="button" data-dup ${quote.id ? '' : 'disabled'}>複製成新版本</button>
         <button type="button" data-official ${quote.id ? '' : 'disabled'}>確認正式報價</button>
         <button type="button" data-print>列印 / PDF</button>
-        <button type="button" data-png>匯出圖片</button>
+        <button type="button" data-png>複製 / 下載高清圖片</button>
+        <button type="button" data-export-json>匯出 JSON 備份</button>
+        <button type="button" data-import-json>匯入 JSON</button>
+        <input type="file" accept=".json,application/json" data-json-file hidden>
       </div>
       <p class="quotation-note">正式報價會先跳出寫入前差異比對，確認後才更新客戶價格與價格總表。同一客戶可同時保留房務、餐廳、制服等多份正式報價。</p>
     </div>`;
+  }
+
+  function previewToolsHtml() {
+    return `<div class="quotation-zoom-bar" role="toolbar" aria-label="預覽縮放">
+      <span>縮放</span>
+      <button type="button" data-zoom="fit" class="${previewZoom === 'fit' ? 'on' : ''}">適合寬度</button>
+      <button type="button" data-zoom="0.8" class="${previewZoom === '0.8' ? 'on' : ''}">80%</button>
+      <button type="button" data-zoom="1" class="${previewZoom === '1' ? 'on' : ''}">100%</button>
+      <button type="button" data-zoom="1.2" class="${previewZoom === '1.2' ? 'on' : ''}">120%</button>
+      <span>字體</span>
+      <button type="button" data-font="standard" class="${fontLevel === 'standard' ? 'on' : ''}">標準</button>
+      <button type="button" data-font="large" class="${fontLevel === 'large' ? 'on' : ''}">大</button>
+      <button type="button" data-font="xlarge" class="${fontLevel === 'xlarge' ? 'on' : ''}">特大</button>
+    </div>
+    <div class="quotation-paper-stage"><div class="quotation-paper-scale">${paperHtml(current)}</div></div>`;
+  }
+
+  function applyPreviewChrome(root) {
+    root.dataset.font = fontLevel;
+    root.style.setProperty('--quotation-ui-scale', String(FONT_SCALES[fontLevel] || 1));
+    const stage = root.querySelector('.quotation-paper-stage');
+    const wrap = root.querySelector('.quotation-paper-scale');
+    const paper = root.querySelector('#quotation-paper');
+    if (!stage || !wrap || !paper) return;
+    wrap.style.transform = 'none';
+    wrap.style.width = '';
+    wrap.style.height = '';
+    paper.style.zoom = String(FONT_SCALES[fontLevel] || 1);
+    const avail = Math.max(240, stage.clientWidth - 8);
+    const fit = Math.min(1, Math.max(0.72, avail / Math.max(paper.offsetWidth, 1)));
+    const scale = previewZoom === 'fit' ? fit : Number(previewZoom);
+    wrap.style.transform = `scale(${scale})`;
+    wrap.style.width = paper.offsetWidth + 'px';
+    wrap.style.height = (paper.offsetHeight * scale) + 'px';
   }
 
   function render(root) {
@@ -193,14 +295,19 @@
     root.innerHTML = `<section class="panel quotation-panel">
       <div class="quotation-head"><div><h2>報價單編輯器</h2><p class="quotation-note">目前正式報價：${esc(official)}。歷史版本可查看、複製、匯出或標成正式報價。</p></div>
       <button type="button" class="primary" data-new>＋ 新報價</button></div>
+      <div class="quotation-mode" role="tablist" aria-label="報價版本">
+        <button type="button" data-preview-mode="internal" class="${previewMode === 'internal' ? 'on' : ''}">內部核價版（給老闆）</button>
+        <button type="button" data-preview-mode="customer" class="${previewMode === 'customer' ? 'on' : ''}">客戶正式版（出 PDF）</button>
+      </div>
       <div class="quotation-mobile-tabs"><button type="button" data-pane="edit" class="${pane === 'edit' ? 'on' : ''}">編輯</button><button type="button" data-pane="preview" class="${pane === 'preview' ? 'on' : ''}">預覽</button></div>
       <div class="quotation-layout" data-pane="${pane}">
         <div class="quotation-versions">${quotes.map((q) => `<button type="button" class="quotation-version${current && current.id === q.id ? ' active' : ''}" data-open="${esc(q.id)}"><strong>${esc(q.category)} · ${esc(q.title)}${q.isOfficial ? '<span class="quotation-badge">正式報價</span>' : ''}</strong><small>${esc(q.versionNote)} · ${esc((q.updatedAt || q.createdAt || '').toString().slice(0, 10))}${q.effectiveDate ? ' · 啟用 ' + esc(q.effectiveDate) : ''}</small></button>`).join('') || '<div class="empty">還沒有報價版本。</div>'}</div>
-        <div>${editorHtml(current)}<div class="quotation-paper-wrap">${paperHtml(current)}</div></div>
+        <div>${editorHtml(current)}<div class="quotation-paper-wrap">${previewToolsHtml()}</div></div>
       </div>
     </section>
     <dialog class="quotation-preview-dialog" id="quotation-preview-dialog"></dialog>`;
     bind(root);
+    applyPreviewChrome(root);
   }
 
   async function reload() {
@@ -217,6 +324,19 @@
     const custom = root.querySelector('[name="customCategory"]')?.value.trim();
     if (root.querySelector('[name="category"]')?.value === '__custom__') data.category = custom;
     return data;
+  }
+
+  function syncCurrent(root) {
+    current = {...current, ...readForm(root)};
+    return current;
+  }
+
+  function refreshPaper(root) {
+    const box = root.querySelector('.quotation-paper-wrap');
+    if (!box) return;
+    box.innerHTML = previewToolsHtml();
+    bindPreviewTools(root);
+    applyPreviewChrome(root);
   }
 
   async function saveDraft(root, extra = {}) {
@@ -274,26 +394,160 @@
     };
   }
 
+  function downloadBlob(blob, filename) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function quoteFromImport(data) {
+    if (data?.payload?.sections) {
+      return {
+        category: data.category || current.category,
+        title: data.title || current.title,
+        versionNote: data.versionNote || data.version_note || '',
+        effectiveDate: data.effectiveDate || data.effective_date || '',
+        payload: data.payload,
+      };
+    }
+    const quote = data?.quote && typeof data.quote === 'object' ? data.quote : data;
+    if (!quote || !Array.isArray(quote.items) && !Array.isArray(quote.sections)) throw new Error('匯入失敗，請使用本工具匯出的 JSON 備份。');
+    const header = {
+      ...(current.payload.header || {}),
+      companyName: quote.clientName || quote.companyName || current.payload.header.companyName,
+      clientTaxId: quote.clientTaxId || '',
+      quoteDate: quote.quoteDate || today(),
+      validUntil: quote.validUntil || addDays(quote.quoteDate || today(), 30),
+      contact: quote.clientContact || quote.contact || '',
+      phone: quote.clientPhone || quote.phone || '',
+      email: quote.clientEmail || quote.email || '',
+      preparer: quote.preparer || '',
+      pct: Number(quote.pct) || 0,
+      negPct: Number(quote.negPct) || 0,
+      calcMode: quote.source || quote.calcMode || 'original',
+    };
+    const items = Array.isArray(quote.sections)
+      ? null
+      : (quote.items || []).map((item) => ({
+        name: item.name || '',
+        spec: item.spec || '',
+        unit: item.unit || '件',
+        price: item.price ?? '',
+        note: item.note || '',
+        neg: item.neg == null ? '' : item.neg,
+      }));
+    return {
+      category: current.category,
+      title: current.title,
+      versionNote: '',
+      effectiveDate: current.effectiveDate || '',
+      payload: {
+        header,
+        sections: items ? [{department: current.category, items}] : quote.sections,
+      },
+    };
+  }
+
+  function bindPreviewTools(root) {
+    root.querySelectorAll('[data-zoom]').forEach((b) => b.onclick = () => {
+      previewZoom = b.dataset.zoom;
+      root.querySelectorAll('[data-zoom]').forEach((btn) => btn.classList.toggle('on', btn.dataset.zoom === previewZoom));
+      applyPreviewChrome(root);
+    });
+    root.querySelectorAll('[data-font]').forEach((b) => b.onclick = () => {
+      fontLevel = b.dataset.font;
+      root.querySelectorAll('[data-font]').forEach((btn) => btn.classList.toggle('on', btn.dataset.font === fontLevel));
+      applyPreviewChrome(root);
+    });
+  }
+
   function bind(root) {
     root.querySelector('[data-new]')?.addEventListener('click', () => { current = emptyQuote(ctx.orgName, '房務'); dirty = true; render(root); });
-    root.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { current = quotes.find((q) => q.id === b.dataset.open); render(root); });
+    root.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => {
+      current = quotes.find((q) => q.id === b.dataset.open);
+      previewMode = current?.payload?.header?.previewMode === 'internal' ? 'internal' : 'customer';
+      if (Array.isArray(current?.payload?.header?.columns) && current.payload.header.columns.length) columns = current.payload.header.columns.filter((k) => COLS[k]);
+      render(root);
+    });
     root.querySelectorAll('button[data-pane]').forEach((b) => b.onclick = () => { pane = b.dataset.pane; render(root); });
+    root.querySelectorAll('[data-preview-mode]').forEach((b) => b.onclick = () => {
+      previewMode = b.dataset.previewMode;
+      syncCurrent(root);
+      current.payload.header.previewMode = previewMode;
+      dirty = true;
+      render(root);
+    });
+    root.querySelector('[data-recalc-date]')?.addEventListener('click', () => {
+      const quoteDate = root.querySelector('[name="quoteDate"]')?.value;
+      if (!quoteDate) return;
+      const until = root.querySelector('[name="validUntil"]');
+      if (until) until.value = addDays(quoteDate, 30);
+      syncCurrent(root);
+      current.payload.header.validUntilManual = false;
+      dirty = true;
+      refreshPaper(root);
+    });
+    root.querySelectorAll('[data-pct]').forEach((b) => b.onclick = () => {
+      const pct = root.querySelector('[name="pct"]');
+      if (pct) pct.value = b.dataset.pct;
+      syncCurrent(root);
+      dirty = true;
+      render(root);
+    });
+    root.querySelector('[data-fill-neg]')?.addEventListener('click', () => {
+      syncCurrent(root);
+      const negPct = Number(current.payload.header.negPct);
+      if (!Number.isFinite(negPct)) { ctx.notify('請輸入有效的議價幅度。'); return; }
+      current.payload.sections.forEach((section) => {
+        section.items.forEach((item) => { item.neg = fmt(round1((Number(item.price) || 0) * (1 + negPct / 100))); });
+      });
+      dirty = true;
+      render(root);
+    });
+    root.querySelector('[data-clear-neg]')?.addEventListener('click', () => {
+      syncCurrent(root);
+      current.payload.sections.forEach((section) => section.items.forEach((item) => { item.neg = ''; }));
+      dirty = true;
+      render(root);
+    });
     root.querySelector('[data-add-section]')?.addEventListener('click', () => {
-      current = {...current, ...readForm(root)};
-      current.payload.sections.push({department: current.category, items: [{name: '', spec: '', unit: '件', price: '', note: ''}]});
+      syncCurrent(root);
+      current.payload.sections.push({department: current.category, items: [emptyItem(current.category)]});
       dirty = true;
       render(root);
     });
     root.querySelectorAll('[data-add-item]').forEach((b) => b.onclick = () => {
-      current = {...current, ...readForm(root)};
+      syncCurrent(root);
       const idx = Number(b.closest('.quotation-section').dataset.section);
-      current.payload.sections[idx].items.push({name: '', spec: '', unit: '件', price: '', note: ''});
+      current.payload.sections[idx].items.push(emptyItem(current.payload.sections[idx].department));
       dirty = true;
       render(root);
     });
     root.querySelectorAll('[data-del-item]').forEach((b) => b.onclick = () => {
+      syncCurrent(root);
+      const section = b.closest('.quotation-section');
       const row = b.closest('.quotation-item');
-      row.remove();
+      const si = Number(section.dataset.section);
+      const ii = Number(row.dataset.item);
+      if (current.payload.sections[si].items.length === 1) current.payload.sections[si].items = [emptyItem(current.payload.sections[si].department)];
+      else current.payload.sections[si].items.splice(ii, 1);
+      dirty = true;
+      render(root);
+    });
+    root.querySelectorAll('[data-move-item]').forEach((b) => b.onclick = () => {
+      syncCurrent(root);
+      const section = b.closest('.quotation-section');
+      const row = b.closest('.quotation-item');
+      const si = Number(section.dataset.section);
+      const ii = Number(row.dataset.item);
+      const next = ii + (b.dataset.moveItem === 'up' ? -1 : 1);
+      const items = current.payload.sections[si].items;
+      if (next < 0 || next >= items.length) return;
+      [items[ii], items[next]] = [items[next], items[ii]];
+      dirty = true;
+      render(root);
     });
     root.querySelector('[data-save]')?.addEventListener('click', async () => {
       try { await saveDraft(root); render(root); ctx.notify('報價版本已儲存'); if (ctx.onSaved) ctx.onSaved(); }
@@ -324,26 +578,85 @@
         });
       } catch (err) { ctx.notify(err.message || '無法產生差異預覽'); }
     });
-    root.querySelector('[data-print]')?.addEventListener('click', () => window.print());
+    root.querySelector('[data-print]')?.addEventListener('click', () => {
+      syncCurrent(root);
+      refreshPaper(root);
+      window.print();
+    });
     root.querySelector('[data-png]')?.addEventListener('click', async () => {
       try {
         if (!window.html2canvas) throw new Error('圖片元件尚未載入');
-        const canvas = await window.html2canvas(document.getElementById('quotation-paper'), {scale: 2, backgroundColor: '#ffffff', useCORS: true});
-        const a = document.createElement('a');
-        a.download = (ctx.orgName || '報價單') + '_報價單.png';
-        a.href = canvas.toDataURL('image/png');
-        a.click();
+        syncCurrent(root);
+        const wrap = root.querySelector('.quotation-paper-scale');
+        const paper = document.getElementById('quotation-paper');
+        if (wrap) { wrap.style.transform = 'none'; wrap.style.width = ''; wrap.style.height = ''; }
+        if (paper) paper.style.zoom = '1';
+        const canvas = await window.html2canvas(paper, {scale: 3, backgroundColor: '#ffffff', useCORS: true});
+        applyPreviewChrome(root);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        const filename = (ctx.orgName || '報價單') + '_報價單.png';
+        try {
+          await navigator.clipboard.write([new ClipboardItem({'image/png': blob})]);
+          ctx.notify('已複製高清報價單圖片，可貼到 LINE。');
+        } catch {
+          downloadBlob(blob, filename);
+          ctx.notify('無法寫入剪貼簿，已改為下載高清圖片。');
+        }
       } catch (err) { ctx.notify(err.message || '匯出圖片失敗，可改用列印 / PDF'); }
     });
-    root.querySelectorAll('.quotation-editor input, .quotation-editor select, .quotation-editor textarea').forEach((el) => {
-      el.addEventListener('input', () => { dirty = true; });
-      el.addEventListener('change', () => {
+    root.querySelector('[data-export-json]')?.addEventListener('click', () => {
+      syncCurrent(root);
+      const blob = new Blob([JSON.stringify({
+        category: current.category,
+        title: current.title,
+        versionNote: current.versionNote,
+        effectiveDate: current.effectiveDate,
+        payload: current.payload,
+      }, null, 2)], {type: 'application/json'});
+      downloadBlob(blob, (ctx.orgName || '報價單') + '_報價備份.json');
+    });
+    root.querySelector('[data-import-json]')?.addEventListener('click', () => root.querySelector('[data-json-file]')?.click());
+    root.querySelector('[data-json-file]')?.addEventListener('change', async (e) => {
+      try {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const imported = quoteFromImport(JSON.parse(await file.text()));
+        current = {...current, ...imported, id: current.id, isOfficial: false};
+        previewMode = current.payload?.header?.previewMode === 'internal' ? 'internal' : previewMode;
         dirty = true;
-        const paper = root.querySelector('.quotation-paper-wrap');
-        if (!paper) return;
-        current = {...current, ...readForm(root)};
-        paper.innerHTML = paperHtml(current);
+        render(root);
+        ctx.notify('已匯入 JSON，請確認後儲存版本。');
+      } catch (err) {
+        ctx.notify(err.message || '匯入失敗，請使用本工具匯出的 JSON 備份。');
+      } finally {
+        e.target.value = '';
+      }
+    });
+    bindPreviewTools(root);
+    root.querySelectorAll('.quotation-editor input, .quotation-editor select, .quotation-editor textarea').forEach((el) => {
+      el.addEventListener('input', () => {
+        dirty = true;
+        if (el.name === 'validUntil') current.payload.header.validUntilManual = true;
+        if (el.name === 'quoteDate' && current.payload.header.validUntilManual !== true) {
+          const until = root.querySelector('[name="validUntil"]');
+          if (until && el.value) until.value = addDays(el.value, 30);
+        }
+        syncCurrent(root);
+        refreshPaper(root);
+        const row = el.closest('.quotation-item');
+        if (row && (el.name === 'itemPrice' || el.name === 'itemNeg')) {
+          const item = {
+            price: row.querySelector('[name="itemPrice"]')?.value,
+            neg: row.querySelector('[name="itemNeg"]')?.value,
+          };
+          const c = calcItem(item, current.payload.header);
+          const live = row.querySelector('.quotation-item-live');
+          if (live) live.innerHTML = `<span>漲價後 ${fmt(c.up)}</span><span>漲幅 ${fmt(c.diff)}</span><span>最終單價 ${fmt(c.unit)}</span>`;
+          const neg = row.querySelector('[name="itemNeg"]');
+          if (neg) neg.placeholder = fmt(c.up);
+        }
       });
+      el.addEventListener('change', () => { dirty = true; syncCurrent(root); refreshPaper(root); });
     });
   }
 
@@ -360,8 +673,17 @@
       try {
         await reload();
         current = quotes[0] || emptyQuote(ctx.orgName, '房務');
+        previewMode = current?.payload?.header?.previewMode === 'internal' ? 'internal' : 'customer';
         dirty = false;
         render(root);
+        window.addEventListener('resize', () => applyPreviewChrome(root));
+        window.addEventListener('beforeprint', () => {
+          const wrap = root.querySelector('.quotation-paper-scale');
+          const paper = root.querySelector('#quotation-paper');
+          if (wrap) { wrap.style.transform = 'none'; wrap.style.width = ''; wrap.style.height = ''; }
+          if (paper) paper.style.zoom = '1';
+        });
+        window.addEventListener('afterprint', () => applyPreviewChrome(root));
       } catch (err) {
         root.innerHTML = '<section class="panel quotation-panel"><div class="empty">' + esc(err.message || '無法載入報價單') + '</div></section>';
       }

@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {Store} from '../backend/store.mjs';
 import {createHandler} from '../backend/app.mjs';
 import {openPglite} from '../scripts/pglite-pool.mjs';
-import {QuotationStore, mergeOrgPrices, previewApply, importQuotations} from '../backend/quotations.mjs';
+import {QuotationStore, mergeOrgPrices, previewApply, importQuotations, quotedPrice} from '../backend/quotations.mjs';
 import {
   catalogPrice, formatPriceSheetAppendRow, sheetPricesFromRows, appendPriceSheetRows,
 } from '../backend/billing-prices.mjs';
@@ -102,9 +102,17 @@ test('quotation CRUD, version history, CSRF and public editor assets', async () 
     assert.equal(listed.quotations.length, 1);
     const updated = await ctx.api('/api/organizations/hotel1/quotations/' + quote.id, 'PUT', {
       category: '房務', title: '春季房務', versionNote: '改價',
-      payload: payload([{name: '浴巾', unit: '件', price: 10}]),
+      payload: {
+        header: {companyName: '洲際', quoteDate: '2026-03-01', calcMode: 'neg', pct: 10, negPct: 5, previewMode: 'internal', validUntilManual: true, columns: ['original', 'up', 'neg', 'diff']},
+        sections: [{department: '房務', items: [{name: '浴巾', unit: '件', price: 10, neg: 9}]}],
+      },
     });
-    assert.equal((await updated.json()).quotation.payload.sections[0].items[0].price, 10);
+    const updatedQuote = (await updated.json()).quotation;
+    assert.equal(updatedQuote.payload.sections[0].items[0].price, 10);
+    assert.equal(updatedQuote.payload.sections[0].items[0].neg, 9);
+    assert.equal(updatedQuote.payload.header.previewMode, 'internal');
+    assert.equal(updatedQuote.payload.header.pct, 10);
+    assert.equal(updatedQuote.payload.header.negPct, 5);
     const dup = await ctx.api('/api/organizations/hotel1/quotations/' + quote.id + '/duplicate', 'POST', {versionNote: '複製稿'});
     assert.equal(dup.status, 200);
     const history = await (await ctx.api('/api/organizations/hotel1/quotations')).json();
@@ -119,6 +127,10 @@ test('quotation CRUD, version history, CSRF and public editor assets', async () 
     const css = await (await ctx.api('/quotation.css')).text();
     assert.match(css, /\.quotation-head button\{min-height:44px/);
     assert.match(css, /content:attr\(data-label\)/);
+    const app = await (await ctx.api('/quotation-app.js')).text();
+    for (const label of ['內部核價版（給老闆）', '客戶正式版（出 PDF）', '+5%', '+10%', '+15%', '+20%', '重設 0%', '套用議價幅度至全部品項', '議價改回跟隨漲價', '依報價日重算有效期限（+30 天）', '適合寬度', '複製 / 下載高清圖片', '匯出 JSON 備份', '匯入 JSON']) {
+      assert.match(app, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    }
     const html = await (await ctx.api('/')).text();
     assert.match(html, /quotation-app\.js/);
     assert.doesNotMatch(html, /cdn\.jsdelivr|unpkg\.com/);
@@ -257,6 +269,14 @@ test('billing precedence, preview categories, conflict warning, and append-only 
   assert.doesNotMatch(calls[0].url, /custom_prices/);
   const body = JSON.parse(calls[0].opts.body);
   assert.deepEqual(body.values[0], ['洲際', '房務', '浴巾', 11, '2026-06-01']);
+});
+
+test('quoted prices round half up to one decimal and keep per-item negotiation overrides', () => {
+  assert.equal(quotedPrice({price: 8.5}, 'up', {pct: 10}), 9.4);
+  assert.equal(quotedPrice({price: 3.5}, 'up', {pct: 10}), 3.9);
+  assert.equal(quotedPrice({price: 6.5}, 'up', {pct: 10}), 7.2);
+  assert.equal(quotedPrice({price: 8.5, neg: ''}, 'neg', {pct: 10}), 9.4);
+  assert.equal(quotedPrice({price: 8.5, neg: 8}, 'neg', {pct: 10}), 8);
 });
 
 test('mergeOrgPrices keeps size notes and import dry-run writes nothing', async () => {

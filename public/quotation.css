@@ -5,6 +5,8 @@
 .quotation-head .primary{background:#23485f;color:#fff}
 .quotation-note{font-size:13px;color:var(--muted);margin:6px 0 0}
 .quotation-layout{display:grid;grid-template-columns:minmax(0,280px) minmax(0,1fr);gap:16px;align-items:start}
+.quotation-layout > *{min-width:0}
+.quotation-paper-wrap{max-width:100%;min-width:0}
 .quotation-versions{border:1px solid var(--line);border-radius:6px;background:#fff;max-height:70vh;overflow:auto}
 .quotation-version{display:block;width:100%;text-align:left;padding:12px 14px;border-bottom:1px solid var(--line);background:#fff}
 .quotation-version.active{background:var(--soft)}
@@ -21,13 +23,23 @@
 .quotation-actions button{min-height:44px;border:1px solid var(--line);border-radius:4px;padding:8px 12px;background:#fff;font-size:15px}
 .quotation-actions .primary{background:#23485f;color:#fff;border-color:#23485f}
 .quotation-section{border:1px solid var(--line);border-radius:6px;padding:10px;margin:10px 0}
-.quotation-item{display:grid;grid-template-columns:1.4fr .7fr .6fr .7fr 1fr auto;gap:6px;margin:8px 0;align-items:end}
+.quotation-mode,.quotation-presets,.quotation-inline-actions,.quotation-zoom-bar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.quotation-mode button,.quotation-presets button,.quotation-inline-actions button,.quotation-zoom-bar button{min-height:44px;border:1px solid var(--line);border-radius:999px;padding:8px 14px;background:#fff;font-size:15px}
+.quotation-mode button.on,.quotation-presets button.on,.quotation-zoom-bar button.on{background:#173447;color:#fff;border-color:#173447}
+.quotation-item{display:grid;grid-template-columns:1.3fr .7fr .55fr .65fr .65fr .9fr;gap:6px;margin:8px 0;align-items:end}
 .quotation-item input{min-height:44px;font-size:16px}
-.quotation-item button,.quotation-section button{min-height:44px;padding:8px 12px;font-size:16px}
+.quotation-item-live{grid-column:1/-2;display:flex;flex-wrap:wrap;gap:10px;font-size:13px;color:var(--muted)}
+.quotation-item-moves{display:flex;gap:6px}
+.quotation-item button,.quotation-section button{min-height:44px;min-width:44px;padding:8px 12px;font-size:16px}
+.quotation-paper-stage{overflow:auto;max-width:100%;min-width:0;padding:4px 0 12px;-webkit-overflow-scrolling:touch}
+.quotation-paper-scale{transform-origin:top center}
+#quotation-root{font-size:calc(16px * var(--quotation-ui-scale,1))}
+.q-mode{margin-top:4px;font-size:12px;color:#5b6b7c}
 .quotation-mobile-tabs{display:none;gap:8px;margin:10px 0}
 .quotation-mobile-tabs button{flex:1;min-height:44px;border:1px solid var(--line);border-radius:6px;background:#f6f9fb;font-weight:650}
 .quotation-mobile-tabs button.on{background:#173447;color:#fff;border-color:#173447}
 .q-paper{width:min(794px,100%);margin:12px auto;background:#fff;color:#1c2430;border:1px solid #d0d7de;padding:22px 20px 28px;font-family:"Microsoft JhengHei","Noto Sans TC",sans-serif}
+.q-paper.internal{min-width:720px;width:794px}
 .q-header{display:flex;gap:12px;align-items:flex-start}
 .q-header img.logo{width:92px;height:auto}
 .q-meta{font-size:12px;color:#334;line-height:1.45}
@@ -42,6 +54,7 @@
 .q-section-title{margin:14px 0 6px;font-weight:700}
 .qtable{width:100%;border-collapse:collapse;font-size:13px}
 .qtable th,.qtable td{border:1px solid #c5ced6;padding:5px 6px}
+.q-paper.internal .qtable th,.q-paper.internal .qtable td{white-space:nowrap}
 .qtable th{background:#d9d9d9}
 .q-sum{margin-top:8px;text-align:right;font-weight:700}
 .q-terms{margin-top:12px;font-size:12px;display:flex;gap:12px;justify-content:space-between}
@@ -61,6 +74,9 @@
 @media(max-width:900px){
   .quotation-layout{grid-template-columns:1fr}
   .quotation-item{grid-template-columns:1fr 1fr}
+  .quotation-item-live,.quotation-item-moves{grid-column:1/-1}
+  .q-paper{width:100%}
+  .q-paper.internal{width:720px;min-width:720px}
   .quotation-grid,.q-info{grid-template-columns:1fr}
   .quotation-mobile-tabs{display:flex}
   .quotation-layout[data-pane="edit"] .quotation-paper-wrap{display:none}
@@ -75,5 +91,6 @@
 @media print{
   body *{visibility:hidden}
   .q-paper,.q-paper *{visibility:visible}
-  .q-paper{position:absolute;left:0;top:0;width:210mm;border:0;margin:0}
+  .quotation-paper-scale{transform:none!important;width:auto!important;height:auto!important}
+  .q-paper{position:absolute;left:0;top:0;width:210mm;border:0;margin:0;zoom:1!important}
 }

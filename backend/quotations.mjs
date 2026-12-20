@@ -83,6 +83,12 @@ export function normalizePayload(input, {orgName = '', category = '房務'} = {}
     clientTaxId: text(headerIn.clientTaxId, 20),
     quoteDate: DATE.test(headerIn.quoteDate) ? headerIn.quoteDate : new Date().toISOString().slice(0, 10),
     validUntil: DATE.test(headerIn.validUntil) ? headerIn.validUntil : '',
+    validUntilManual: headerIn.validUntilManual === true,
+    previewMode: headerIn.previewMode === 'internal' ? 'internal' : 'customer',
+    columns: (() => {
+      const chosen = Array.isArray(headerIn.columns) ? headerIn.columns.filter((key) => ['original', 'up', 'neg', 'diff'].includes(key)).slice(0, 4) : [];
+      return chosen.length ? chosen : ['original', 'up', 'neg', 'diff'];
+    })(),
     quoteNo: text(headerIn.quoteNo, 40),
     contact: text(headerIn.contact, 40),
     phone: text(headerIn.phone, 40),
