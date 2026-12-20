@@ -52,7 +52,7 @@ export function emptyPayload({orgName = '', category = '房務'} = {}) {
       contactWindow: '黃彥銘',
       contactMobile: '0912-931609',
       note: '',
-      calcMode: 'original',
+      calcMode: 'up',
       pct: 0,
       negPct: 0,
     },
@@ -77,7 +77,7 @@ export function normalizeItem(raw, fallbackDept) {
 export function normalizePayload(input, {orgName = '', category = '房務'} = {}) {
   const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const headerIn = src.header && typeof src.header === 'object' ? src.header : {};
-  const calcMode = ['original', 'up', 'neg'].includes(headerIn.calcMode) ? headerIn.calcMode : 'original';
+  const calcMode = ['original', 'up', 'neg'].includes(headerIn.calcMode) ? headerIn.calcMode : 'up';
   const header = {
     companyName: text(headerIn.companyName || orgName, 80),
     clientTaxId: text(headerIn.clientTaxId, 20),
@@ -290,7 +290,7 @@ export class QuotationStore {
 
 export function previewApply({quotation, org, catalog, hotelName, skipUnchanged = true}) {
   const payload = quotation.payload || {};
-  const calcMode = payload.header?.calcMode || 'original';
+  const calcMode = payload.header?.calcMode || 'up';
   const effectiveDate = normalizePriceDate(quotation.effectiveDate);
   if (!effectiveDate) fail('正式報價必須填寫啟用日（合約有效日期）');
   const matchedHotel = text(hotelName, 80) || matchBillingHotelName(org, catalog.hotelNames);

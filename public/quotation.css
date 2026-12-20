@@ -32,6 +32,8 @@
 .quotation-item-moves{display:flex;gap:6px}
 .quotation-item button,.quotation-section button{min-height:44px;min-width:44px;padding:8px 12px;font-size:16px}
 .quotation-paper-stage{overflow:auto;max-width:100%;min-width:0;padding:4px 0 12px;-webkit-overflow-scrolling:touch}
+.quotation-scroll-hint{display:none}
+@media(max-width:900px){.quotation-scroll-hint{display:block}}
 .quotation-paper-scale{transform-origin:top center}
 #quotation-root{font-size:calc(16px * var(--quotation-ui-scale,1))}
 .q-mode{margin-top:4px;font-size:12px;color:#5b6b7c}

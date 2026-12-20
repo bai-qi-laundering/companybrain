@@ -60,7 +60,7 @@
           contactWindow: '黃彥銘',
           contactMobile: '0912-931609',
           note: '',
-          calcMode: 'original',
+          calcMode: 'up',
           pct: 0,
           negPct: 0,
           previewMode: 'customer',
@@ -100,7 +100,7 @@
       contactWindow: g('contactWindow')?.value || '',
       contactMobile: g('contactMobile')?.value || '',
       note: g('headerNote')?.value || '',
-      calcMode: g('calcMode')?.value || 'original',
+      calcMode: g('calcMode')?.value || 'up',
       pct: Number(g('pct')?.value || 0),
       negPct: Number(g('negPct')?.value || 0),
       previewMode,
@@ -268,6 +268,7 @@
       <button type="button" data-font="large" class="${fontLevel === 'large' ? 'on' : ''}">大</button>
       <button type="button" data-font="xlarge" class="${fontLevel === 'xlarge' ? 'on' : ''}">特大</button>
     </div>
+    ${previewMode === 'internal' ? '<p class="quotation-note quotation-scroll-hint">內部核價表可左右滑動，查看議價價、漲幅與備註。</p>' : ''}
     <div class="quotation-paper-stage"><div class="quotation-paper-scale">${paperHtml(current)}</div></div>`;
   }
 
@@ -426,7 +427,7 @@
       preparer: quote.preparer || '',
       pct: Number(quote.pct) || 0,
       negPct: Number(quote.negPct) || 0,
-      calcMode: quote.source || quote.calcMode || 'original',
+      calcMode: quote.source || quote.calcMode || 'up',
     };
     const items = Array.isArray(quote.sections)
       ? null

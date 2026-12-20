@@ -128,6 +128,8 @@ test('quotation CRUD, version history, CSRF and public editor assets', async () 
     assert.match(css, /\.quotation-head button\{min-height:44px/);
     assert.match(css, /content:attr\(data-label\)/);
     const app = await (await ctx.api('/quotation-app.js')).text();
+    assert.match(app, /calcMode: 'up'/);
+    assert.match(app, /內部核價表可左右滑動/);
     for (const label of ['內部核價版（給老闆）', '客戶正式版（出 PDF）', '+5%', '+10%', '+15%', '+20%', '重設 0%', '套用議價幅度至全部品項', '議價改回跟隨漲價', '依報價日重算有效期限（+30 天）', '適合寬度', '複製 / 下載高清圖片', '匯出 JSON 備份', '匯入 JSON']) {
       assert.match(app, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     }
