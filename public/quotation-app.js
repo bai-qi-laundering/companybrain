@@ -246,14 +246,15 @@
   function showPreview(preview, onConfirm) {
     const dlg = document.getElementById('quotation-preview-dialog');
     const rows = (preview.items || []).map((item) => `<tr>
-      <td>${esc(item.department)}／${esc(item.name)}</td>
-      <td class="quotation-kind-${esc(item.kind)}">${esc(item.kindLabel)}${item.conflict ? '<div class="quotation-warn">生效日衝突警示</div>' : ''}</td>
-      <td>${item.currentPrice == null ? '尚無出帳價' : fmt(item.currentPrice) + (item.sourceLabel ? '（' + esc(item.sourceLabel) + '）' : '')}</td>
-      <td>${item.newPrice == null ? '—' : fmt(item.newPrice)}</td>
-      <td>${item.delta == null ? '—' : fmt(item.delta)}</td>
+      <td data-label="品項">${esc(item.department)}／${esc(item.name)}</td>
+      <td class="quotation-kind-${esc(item.kind)}" data-label="比對">${esc(item.kindLabel)}${item.conflict ? '<div class="quotation-warn">生效日衝突警示</div>' : ''}</td>
+      <td data-label="目前出帳價">${item.currentPrice == null ? '尚無出帳價' : fmt(item.currentPrice) + (item.sourceLabel ? '（' + esc(item.sourceLabel) + '）' : '')}</td>
+      <td data-label="報價">${item.newPrice == null ? '—' : fmt(item.newPrice)}</td>
+      <td data-label="差額">${item.delta == null ? '—' : fmt(item.delta)}</td>
     </tr>`).join('');
     dlg.innerHTML = `<div class="dialog-head"><h2>寫入前差異比對預覽</h2><button type="button" data-close-preview>✕</button></div>
-      <p>啟用日 <strong>${esc(preview.effectiveDate)}</strong>　對到的飯店名稱可調整：</p>
+      <p class="quotation-preview-lead">啟用日 <strong>${esc(preview.effectiveDate)}</strong></p>
+      <p class="quotation-preview-lead">對到的飯店名稱可調整：</p>
       <label>價格總表飯店名稱<input id="quotation-hotel-name" value="${esc(preview.matchedHotelName)}"></label>
       <label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input id="quotation-skip-same" type="checkbox" ${preview.skipUnchanged ? 'checked' : ''}> 略過價格相同的品項，避免價格總表重複列</label>
       ${(preview.warnings || []).map((w) => `<div class="quotation-warn">${esc(w)}</div>`).join('')}

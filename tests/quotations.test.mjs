@@ -116,6 +116,9 @@ test('quotation CRUD, version history, CSRF and public editor assets', async () 
     assert.equal(noCsrf.status, 403);
     assert.equal((await ctx.api('/quotation-app.js')).status, 200);
     assert.equal((await ctx.api('/html2canvas.min.js')).status, 200);
+    const css = await (await ctx.api('/quotation.css')).text();
+    assert.match(css, /\.quotation-head button\{min-height:44px/);
+    assert.match(css, /content:attr\(data-label\)/);
     const html = await (await ctx.api('/')).text();
     assert.match(html, /quotation-app\.js/);
     assert.doesNotMatch(html, /cdn\.jsdelivr|unpkg\.com/);
