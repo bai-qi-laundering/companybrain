@@ -6,6 +6,7 @@ import nodePath from 'node:path';
 import {handleHr} from './hr-routes.mjs';
 import {handleDirectory} from './directory-routes.mjs';import {handleFinance} from './finance-routes.mjs';import {handleInbox} from './inbox-routes.mjs';
 import {handleEquipment} from './equipment-routes.mjs';
+import {handleQuotations, QuotationStore} from './quotation-routes.mjs';
 import {createEquipmentClient} from './equipment-client.mjs';
 import {RepairStore, assertInvoiceRepairLink} from './equipment-repairs.mjs';
 import {hasPiiKey} from './hr-crypto.mjs';
@@ -15,9 +16,10 @@ import {extractDraft} from './gemini.mjs';
 import {understand,answerQuestion} from './assistant.mjs';
 import {cameraDestination,signedCameraImageUrl} from './camera-routing.mjs';
 const escapeHtml=text=>String(text).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-export function createHandler({store,config,htmlPath,line,ai=extractDraft,queryAI=understand,answerAI=answerQuestion,hr=null,publicDir=null,extract=null,classifyFinance=null,financeRevenue=null,financeExcel=null,inboxSheet=null,equipment=null}){
+export function createHandler({store,config,htmlPath,line,ai=extractDraft,queryAI=understand,answerAI=answerQuestion,hr=null,publicDir=null,extract=null,classifyFinance=null,financeRevenue=null,financeExcel=null,inboxSheet=null,equipment=null,quotations=null,quotationBilling=null}){
  const equipmentApi=equipment||createEquipmentClient({baseUrl:config.equipmentUrl||'',apiKey:config.equipmentKey||''});
  const repairStore=new RepairStore(store.pool);
+ const quotationStore=quotations||new QuotationStore(store.pool);
  const repairLinks=(fields,organizations)=>assertInvoiceRepairLink(fields,{organizations,equipment:equipmentApi,repairs:repairStore});
  const limits=new Map(),dummyHash=hashPassword(token());
  function limit(key,max){const now=Date.now();if(limits.size>10000)for(const [k,v] of limits)if(now-v.since>60000)limits.delete(k);let v=limits.get(key);if(!v||now-v.since>60000){v={since:now,n:0};limits.set(key,v)}if(++v.n>max)throw new AppError(429,'操作太頻繁，請一分鐘後重試');}
@@ -88,16 +90,16 @@ export function createHandler({store,config,htmlPath,line,ai=extractDraft,queryA
   let html=await readFile(htmlPath,'utf8');
   if(publicDir){
     try{
-      const js=Buffer.concat(await Promise.all(['hr-app.js','finance-app.js','inbox-app.js'].map(f=>readFile(nodePath.join(publicDir,f)).catch(()=>Buffer.alloc(0)))));
-      const css=await readFile(nodePath.join(publicDir,'hr.css'));
+      const js=Buffer.concat(await Promise.all(['hr-app.js','finance-app.js','inbox-app.js','quotation-app.js','quotation-assets.js','html2canvas.min.js'].map(f=>readFile(nodePath.join(publicDir,f)).catch(()=>Buffer.alloc(0)))));
+      const css=Buffer.concat(await Promise.all(['hr.css','quotation.css'].map(f=>readFile(nodePath.join(publicDir,f)).catch(()=>Buffer.alloc(0)))));
       const ver=createHash('sha1').update(js).update(css).digest('hex').slice(0,10);
-      html=html.replaceAll('href="/hr.css"','href="/hr.css?v='+ver+'"').replaceAll('src="/hr-app.js"','src="/hr-app.js?v='+ver+'"').replaceAll('src="/finance-app.js"','src="/finance-app.js?v='+ver+'"').replaceAll('src="/inbox-app.js"','src="/inbox-app.js?v='+ver+'"');
+      html=html.replaceAll('href="/hr.css"','href="/hr.css?v='+ver+'"').replaceAll('href="/quotation.css"','href="/quotation.css?v='+ver+'"').replaceAll('src="/hr-app.js"','src="/hr-app.js?v='+ver+'"').replaceAll('src="/finance-app.js"','src="/finance-app.js?v='+ver+'"').replaceAll('src="/inbox-app.js"','src="/inbox-app.js?v='+ver+'"').replaceAll('src="/quotation-assets.js"','src="/quotation-assets.js?v='+ver+'"').replaceAll('src="/html2canvas.min.js"','src="/html2canvas.min.js?v='+ver+'"').replaceAll('src="/quotation-app.js"','src="/quotation-app.js?v='+ver+'"');
     }catch{}
   }
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
   res.end(html.replace('</head>','<meta name="companybrain-runtime" content="nas"></head>'));
   return}
- if(req.method==='GET'&&publicDir&&['/hr-app.js','/hr.css','/finance-app.js','/inbox-app.js','/repairs-app.js'].includes(path)){
+ if(req.method==='GET'&&publicDir&&['/hr-app.js','/hr.css','/finance-app.js','/inbox-app.js','/repairs-app.js','/quotation-app.js','/quotation.css','/quotation-assets.js','/html2canvas.min.js'].includes(path)){
   const file=nodePath.join(publicDir,path.slice(1));
   const type=path.endsWith('.css')?'text/css; charset=utf-8':'application/javascript; charset=utf-8';
   const versioned=new URL(req.url,'http://localhost').searchParams.has('v');
@@ -121,6 +123,7 @@ export function createHandler({store,config,htmlPath,line,ai=extractDraft,queryA
  if(path==='/api/finance/inbox'||path==='/api/inbox'||path.startsWith('/api/inbox/')){if(await handleInbox(req,res,{store,hr,session,method:req.method,path,config,classify:classifyFinance,extract,sheet:inboxSheet,repairLinks}))return;throw new AppError(404,'找不到這項功能')}
  if(path.startsWith('/api/finance/')){if(await handleFinance(req,res,{store,session,method:req.method,path,config,classify:classifyFinance,repairLinks,...(financeRevenue?{fetchRevenue:financeRevenue}:{}),...(financeExcel?{parseExcel:financeExcel}:{})}))return;throw new AppError(404,'找不到這項功能')}
  if(path.startsWith('/api/equipment')){if(await handleEquipment(req,res,{store,repairs:repairStore,equipment:equipmentApi,session,method:req.method,path}))return;throw new AppError(404,'找不到這項功能')}
+ if(path.includes('/quotations')){if(await handleQuotations(req,res,{store,quotations:quotationStore,session,method:req.method,path,billing:quotationBilling}))return;throw new AppError(404,'找不到這項功能')}
  if(path.startsWith('/api/hr')){if(await handleHr(req,res,{hr,session,method:req.method,path,config,extract}))return;throw new AppError(404,'找不到這項功能')}
  throw new AppError(404,'找不到這項功能');
  }catch(e){if(!res.headersSent)send(e.status||500,{error:e.status?e.message:'服務暫時無法處理，請查看 NAS 容器狀態'});else res.end();if(!e.status)console.error('companybrain request failed:',e.code||e.name);}

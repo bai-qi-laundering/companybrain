@@ -11,8 +11,9 @@ COPY scripts/migrate-hr.mjs ./migrate-hr.mjs
 COPY scripts/hr-batch-ocr.mjs ./hr-batch-ocr.mjs
 COPY scripts/purge-recruitment.mjs ./purge-recruitment.mjs
 COPY scripts/finance-excel-receipts.mjs ./finance-excel-receipts.mjs
+COPY scripts/import-quotations.mjs ./import-quotations.mjs
 COPY index.html ./public/index.html
-COPY public/hr-app.js public/hr.css public/finance-app.js public/inbox-app.js public/repairs-app.js ./public/
+COPY public/hr-app.js public/hr.css public/finance-app.js public/inbox-app.js public/repairs-app.js public/quotation-app.js public/quotation.css public/quotation-assets.js public/html2canvas.min.js ./public/
 USER node
 EXPOSE 8788
 CMD ["node", "server.mjs"]

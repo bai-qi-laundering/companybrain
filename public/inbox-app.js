@@ -59,7 +59,7 @@
   const fileUrl = (d, thumb) => '/api/inbox/' + d.id + '/file' + (thumb ? '?thumb=1' : '');
   const isImage = (d) => /^image\//.test(d.mime) && !/heic/.test(d.mime);
   const opt = (v, label, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(label)}</option>`;
-  const orgOptions = (sel, empty = '（不在名錄／放財務收件匣）') => `<option value="">${esc(empty)}</option>` + [['clients', '客人'], ['vendors', '廠商']].map(([k, label]) =>
+  const orgOptions = (sel, empty = '（不在名錄／放財務收件匣）') => `<option value="">${esc(empty)}</option>` + [['clients', '客戶'], ['vendors', '廠商']].map(([k, label]) =>
     `<optgroup label="${label}">${(meta?.organizations || []).filter((o) => o.folder === k).map((o) => opt(o.id, o.name + (o.kind ? `（${o.kind}）` : ''), sel)).join('')}</optgroup>`).join('');
   const empOptions = (sel) => '<option value="">（請選擇員工）</option>' + (meta?.employees || []).map((e) => opt(e.id, `${e.id} ${e.name}${e.left ? '（已離職）' : ''}`, sel)).join('');
   const vendorOptions = (sel) => '<option value="">（請選擇廠商）</option>' + (meta?.organizations || []).filter((o) => o.folder === 'vendors').map((o) => opt(o.id, o.name + (o.kind ? `（${o.kind}）` : ''), sel)).join('');
