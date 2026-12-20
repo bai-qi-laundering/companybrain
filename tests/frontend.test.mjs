@@ -78,6 +78,16 @@ test('對象名錄 is hidden from the sidebar; 內部 and unknown kinds stay und
  assert(!html.includes('data-view="directory"'));
  assert(html.includes('data-view="vendors"'));
  assert(html.includes('data-view="clients"'));
+ assert(html.includes('<span>客戶</span>'));
+ assert(!html.includes('<span>客人</span>'));
+ assert(html.includes("clients:'客戶'"));
+ assert(html.includes('＋ 新增客戶'));
+ assert(html.includes("isClientOrg(o)?'客戶':'廠商'"));
+ const clientsPage=sandbox(false);await new Promise(r=>setTimeout(r,0));
+ vm.runInContext("view='clients';selected=null;render()",clientsPage.context);
+ assert.match(clientsPage.$('#content').innerHTML,/<h1>客戶<\/h1>/);
+ assert.match(clientsPage.$('#content').innerHTML,/＋ 新增客戶/);
+ assert.doesNotMatch(clientsPage.$('#content').innerHTML,/新增客人/);
  assert(html.includes('對象文件夾'));
  assert(html.includes('directoryDocsShell'));
  const c=sandbox(true);await new Promise(r=>setTimeout(r,0));

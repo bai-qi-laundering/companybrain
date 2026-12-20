@@ -1,0 +1,313 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {Store} from '../backend/store.mjs';
+import {createHandler} from '../backend/app.mjs';
+import {openPglite} from '../scripts/pglite-pool.mjs';
+import {QuotationStore, mergeOrgPrices, previewApply, importQuotations} from '../backend/quotations.mjs';
+import {
+  catalogPrice, formatPriceSheetAppendRow, sheetPricesFromRows, appendPriceSheetRows,
+} from '../backend/billing-prices.mjs';
+
+delete process.env.GOOGLE_SA_JSON;
+delete process.env.GOOGLE_SA_JSON_B64;
+delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const origin = 'http://companybrain.test';
+
+const hotel = {
+  id: 'hotel1', name: '洲際', kind: '飯店', mark: '洲', en: 'HOTEL',
+  contact: '王', role: '窗口', manager: '', contract: '2026', memo: '',
+  aliases: ['洲際酒店'],
+  prices: [['浴巾', 8, '2026-01-01'], ['枕套', 6, '2026-01-01'], ['桌巾', 20, '2025-06-01']],
+  priceNotes: '浴巾 尺寸說明 70x140',
+};
+
+function payload(items, department = '房務') {
+  return {
+    header: {companyName: '洲際', quoteDate: '2026-03-01', calcMode: 'original'},
+    sections: [{department, items}],
+  };
+}
+
+async function start(billing) {
+  const {db, pool} = openPglite();
+  const store = new Store(pool);
+  await store.init('admin1', 'abcdefghijklmnop');
+  const state = await store.read();
+  await store.save(state.revision, {
+    organizations: [...state.organizations, hotel],
+    records: state.records,
+    tasks: state.tasks,
+  }, 'admin1');
+  const quotations = new QuotationStore(pool);
+  await quotations.ensure();
+  const appended = [];
+  const catalog = {
+    sheetRows: [
+      ['飯店名稱', '部門分類', '品項名稱', '價格', '啟用日'],
+      ['洲際', '房務', '浴巾', '8', ''],
+      ['洲際', '房務', '枕套', '6', '2026-01-01'],
+      ['洲際', '餐廳', '桌巾', '20', ''],
+    ],
+    sheetPrices: null,
+    customPrices: {'洲際 房務_毛巾': 5},
+    rules: [{key: '洲際 房務_床單', start: '2026-04-01', price: 12}],
+    hotelNames: ['洲際'],
+    warnings: [],
+  };
+  catalog.sheetPrices = sheetPricesFromRows(catalog.sheetRows);
+  const server = http.createServer(createHandler({
+    store,
+    config: {origin, secure: false, key: '', model: 'm'},
+    htmlPath: path.join(root, 'index.html'),
+    publicDir: path.join(root, 'public'),
+    quotations,
+    quotationBilling: billing || {
+      loadCatalog: async () => catalog,
+      appendRows: async (rows) => { appended.push(...rows); return {appended: rows.length, dryRun: false}; },
+    },
+  }));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = 'http://127.0.0.1:' + server.address().port;
+  let cookie = '', csrf = '';
+  async function api(p, method = 'GET', body, extra = {}) {
+    const headers = {Origin: origin, Cookie: cookie, 'x-csrf-token': csrf, ...extra.headers};
+    const payloadBody = body !== undefined
+      ? {headers: {'content-type': 'application/json', ...headers}, body: JSON.stringify(body)}
+      : {headers};
+    return fetch(url + p, {method, ...payloadBody});
+  }
+  const login = await api('/api/login', 'POST', {username: 'admin1', password: 'abcdefghijklmnop'});
+  cookie = login.headers.get('set-cookie').split(';')[0];
+  csrf = (await login.json()).csrf;
+  return {api, store, quotations, appended, catalog, server, db, csrf, cookie, url};
+}
+
+test('quotation CRUD, version history, CSRF and public editor assets', async () => {
+  const ctx = await start();
+  try {
+    const created = await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', title: '春季房務', versionNote: '初稿',
+      payload: payload([{name: '浴巾', unit: '件', price: 9, spec: '70x140', note: ''}]),
+    });
+    assert.equal(created.status, 200);
+    const quote = (await created.json()).quotation;
+    assert.equal(quote.orgId, 'hotel1');
+    assert.equal(quote.versionNote, '初稿');
+    const listed = await (await ctx.api('/api/organizations/hotel1/quotations')).json();
+    assert.equal(listed.quotations.length, 1);
+    const updated = await ctx.api('/api/organizations/hotel1/quotations/' + quote.id, 'PUT', {
+      category: '房務', title: '春季房務', versionNote: '改價',
+      payload: payload([{name: '浴巾', unit: '件', price: 10}]),
+    });
+    assert.equal((await updated.json()).quotation.payload.sections[0].items[0].price, 10);
+    const dup = await ctx.api('/api/organizations/hotel1/quotations/' + quote.id + '/duplicate', 'POST', {versionNote: '複製稿'});
+    assert.equal(dup.status, 200);
+    const history = await (await ctx.api('/api/organizations/hotel1/quotations')).json();
+    assert.equal(history.quotations.length, 2);
+    const noCsrf = await fetch(ctx.url + '/api/organizations/hotel1/quotations', {
+      method: 'POST', headers: {Origin: origin, Cookie: ctx.cookie, 'content-type': 'application/json'},
+      body: JSON.stringify({category: '房務', versionNote: 'x', payload: payload([])}),
+    });
+    assert.equal(noCsrf.status, 403);
+    assert.equal((await ctx.api('/quotation-app.js')).status, 200);
+    assert.equal((await ctx.api('/html2canvas.min.js')).status, 200);
+    const html = await (await ctx.api('/')).text();
+    assert.match(html, /quotation-app\.js/);
+    assert.doesNotMatch(html, /cdn\.jsdelivr|unpkg\.com/);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('official quotes supersede only the same category', async () => {
+  const ctx = await start();
+  try {
+    const make = async (category, note) => (await (await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category, title: category, versionNote: note, effectiveDate: '2026-05-01',
+      payload: payload([{name: category + '品', unit: '件', price: 11}], category),
+    })).json()).quotation;
+    const house1 = await make('房務', '房務一');
+    const food = await make('餐廳', '餐廳一');
+    const uniform = await make('制服', '制服一');
+    for (const q of [house1, food, uniform]) {
+      const applied = await ctx.api('/api/organizations/hotel1/quotations/' + q.id + '/apply', 'POST', {
+        confirm: true, hotelName: '洲際', skipUnchanged: true,
+      });
+      assert.equal(applied.status, 200, await applied.clone().text());
+    }
+    const house2 = await make('房務', '房務二');
+    await ctx.api('/api/organizations/hotel1/quotations/' + house2.id + '/apply', 'POST', {confirm: true, hotelName: '洲際'});
+    const list = (await (await ctx.api('/api/organizations/hotel1/quotations')).json()).quotations;
+    const official = list.filter((q) => q.isOfficial).map((q) => q.category).sort();
+    assert.deepEqual(official, ['制服', '房務', '餐廳']);
+    assert.equal(list.find((q) => q.id === house1.id).isOfficial, false);
+    assert.ok(list.find((q) => q.id === house1.id).supersededAt);
+    assert.equal(list.find((q) => q.id === food.id).isOfficial, true);
+    assert.equal(list.find((q) => q.id === uniform.id).isOfficial, true);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('official apply partially updates org prices and preserves unlisted items and priceNotes', async () => {
+  const ctx = await start();
+  try {
+    const quote = (await (await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', title: '房務', versionNote: '調浴巾', effectiveDate: '2026-06-01',
+      payload: payload([{name: '浴巾', unit: '件', price: 9.5}]),
+    })).json()).quotation;
+    const denied = await ctx.api('/api/organizations/hotel1/quotations/' + quote.id + '/apply', 'POST', {hotelName: '洲際'});
+    assert.equal(denied.status, 400);
+    const applied = await ctx.api('/api/organizations/hotel1/quotations/' + quote.id + '/apply', 'POST', {
+      confirm: true, hotelName: '洲際', skipUnchanged: true,
+    });
+    assert.equal(applied.status, 200, await applied.clone().text());
+    const org = (await ctx.store.read()).organizations.find((o) => o.id === 'hotel1');
+    assert.deepEqual(org.prices.find((p) => p[0] === '浴巾'), ['浴巾', 9.5, '2026-06-01']);
+    assert.deepEqual(org.prices.find((p) => p[0] === '枕套'), ['枕套', 6, '2026-01-01']);
+    assert.deepEqual(org.prices.find((p) => p[0] === '桌巾'), ['桌巾', 20, '2025-06-01']);
+    assert.equal(org.priceNotes, '浴巾 尺寸說明 70x140');
+    assert.equal(ctx.appended.length, 1);
+    assert.deepEqual(ctx.appended[0], ['洲際', '房務', '浴巾', 9.5, '2026-06-01']);
+    assert.equal(typeof ctx.appended[0][4], 'string');
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('billing precedence, preview categories, conflict warning, and append-only date text', async () => {
+  const sheetPrices = sheetPricesFromRows([
+    ['飯店名稱', '部門分類', '品項名稱', '價格', '啟用日'],
+    ['洲際', '房務', '浴巾', 8, ''],
+    ['洲際', '房務', '浴巾', 9, '2026-02-01'],
+    ['洲際', '房務', '枕套', 6, ''],
+  ]);
+  const customPrices = {'洲際 房務_毛巾': 5, '洲際 房務_枕套': 7};
+  const rules = [
+    {key: '洲際 房務_浴巾', start: '2026-02-01', price: 10},
+    {key: '洲際 房務_床單', start: '2026-07-01', price: 13},
+  ];
+  assert.equal(catalogPrice({hotel: '洲際 房務', item: '浴巾', date: '2026-03-01', rules, customPrices, sheetPrices}).price, 10);
+  assert.equal(catalogPrice({hotel: '洲際 房務', item: '浴巾', date: '2026-03-01', rules, customPrices, sheetPrices}).source, 'effective');
+  assert.equal(catalogPrice({hotel: '洲際 房務', item: '浴巾', date: '2026-01-15', rules: [], customPrices, sheetPrices}).price, 8);
+  assert.equal(catalogPrice({hotel: '洲際 房務', item: '枕套', date: '2026-03-01', rules: [], customPrices, sheetPrices}).source, 'firebase');
+  assert.equal(catalogPrice({hotel: '洲際 房務', item: '枕套', date: '2026-03-01', rules: [], customPrices: {}, sheetPrices}).source, 'sheet');
+  assert.equal(catalogPrice({hotel: '洲際 房務', item: '沒有這個', date: '2026-03-01', rules: [], customPrices: {}, sheetPrices}).source, 'missing');
+  const datedWins = catalogPrice({
+    hotel: '洲際 房務', item: '浴巾', date: '2026-02-01',
+    rules: [], customPrices, sheetPrices,
+  });
+  assert.equal(datedWins.price, 9);
+  assert.equal(datedWins.source, 'sheet-effective');
+
+  const preview = previewApply({
+    quotation: {
+      category: '房務',
+      effectiveDate: '2026-06-01',
+      payload: payload([
+        {name: '浴袍', unit: '件', price: 30},
+        {name: '浴巾', unit: '件', price: 11},
+        {name: '枕套', unit: '件', price: 7},
+        {name: '床單', unit: '件', price: 14},
+      ]),
+    },
+    org: hotel,
+    catalog: {sheetPrices, customPrices, rules, hotelNames: ['洲際'], warnings: []},
+    hotelName: '洲際',
+    skipUnchanged: true,
+  });
+  const byName = Object.fromEntries(preview.items.map((i) => [i.name, i]));
+  assert.equal(byName['浴袍'].kindLabel, '新增品項');
+  assert.equal(byName['浴袍'].sourceLabel, '');
+  assert.equal(byName['浴巾'].kindLabel, '價格變動');
+  assert.equal(byName['枕套'].kindLabel, '價格相同');
+  assert.equal(byName['枕套'].skip, true);
+  assert.equal(byName['床單'].conflict, true);
+  assert.equal(byName['床單'].conflictLabel, '生效日衝突警示');
+  assert.ok(preview.warnings.some((w) => w.includes('生效') || w.includes('finance_effective_prices')));
+  assert.deepEqual(preview.sheetRows.find((r) => r[2] === '枕套'), undefined);
+  assert.deepEqual(formatPriceSheetAppendRow({
+    hotelName: '洲際', department: '房務', itemName: '浴巾', price: 11, effectiveDate: '2026-06-01',
+  }), ['洲際', '房務', '浴巾', 11, '2026-06-01']);
+
+  const calls = [];
+  const result = await appendPriceSheetRows({
+    spreadsheetId: 'sheet-id',
+    rows: [['洲際', '房務', '浴巾', 11, '2026-06-01']],
+    token: 'tok',
+    fetchImpl: async (url, opts) => {
+      calls.push({url, opts});
+      return {ok: true, status: 200, json: async () => ({updates: {updatedRange: '價格總表!A9:E9'}})};
+    },
+  });
+  assert.equal(result.appended, 1);
+  assert.match(calls[0].url, /valueInputOption=RAW/);
+  assert.match(calls[0].url, /:append/);
+  assert.doesNotMatch(calls[0].url, /custom_prices/);
+  const body = JSON.parse(calls[0].opts.body);
+  assert.deepEqual(body.values[0], ['洲際', '房務', '浴巾', 11, '2026-06-01']);
+});
+
+test('mergeOrgPrices keeps size notes and import dry-run writes nothing', async () => {
+  const merged = mergeOrgPrices(hotel, [{name: '浴巾', price: 9}], '2026-06-01');
+  assert.equal(merged.priceNotes, hotel.priceNotes);
+  assert.equal(merged.prices.find((p) => p[0] === '枕套')[1], 6);
+
+  const {db, pool} = openPglite();
+  const store = new Store(pool);
+  await store.init('admin1', 'abcdefghijklmnop');
+  const state = await store.read();
+  await store.save(state.revision, {organizations: [...state.organizations, hotel], records: [], tasks: []}, 'admin1');
+  const quotations = new QuotationStore(pool);
+  const report = await importQuotations({
+    records: [{
+      org_id: 'hotel1', category: '房務', version_note: 'NAS', effective_date: '2026-06-01',
+      payload: payload([{name: '浴巾', unit: '件', price: 9}]),
+    }],
+    store, quotations, apply: false,
+    catalogForOrg: async () => ({
+      sheetPrices: sheetPricesFromRows([['飯店名稱', '部門分類', '品項名稱', '價格', '啟用日'], ['洲際', '房務', '浴巾', 8, '']]),
+      customPrices: {}, rules: [], hotelNames: ['洲際'], warnings: [],
+    }),
+  });
+  assert.equal(report[0].dryRun, true);
+  assert.equal((await quotations.list('hotel1')).length, 0);
+  await db.close();
+});
+
+test('preview-apply is read-only and official quotes require an effective date', async () => {
+  const ctx = await start();
+  try {
+    const missing = await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', versionNote: '無日期', isOfficial: true,
+      payload: payload([{name: '浴巾', price: 9}]),
+    });
+    assert.equal(missing.status, 400);
+    const quote = (await (await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', versionNote: '預覽', effectiveDate: '2026-06-01',
+      payload: payload([{name: '浴巾', price: 9}]),
+    })).json()).quotation;
+    const before = (await ctx.store.read()).revision;
+    const preview = await ctx.api('/api/organizations/hotel1/quotations/' + quote.id + '/preview-apply', 'POST', {hotelName: '洲際'});
+    assert.equal(preview.status, 200);
+    const body = await preview.json();
+    assert.equal(body.matchedHotelName, '洲際');
+    assert.equal((await ctx.store.read()).revision, before);
+    assert.equal(ctx.appended.length, 0);
+    const unsaved = await ctx.api('/api/organizations/hotel1/quotations/preview-apply', 'POST', {
+      category: '房務', effectiveDate: '2026-06-01', payload: payload([{name: '浴巾', price: 9}]),
+    });
+    assert.equal(unsaved.status, 200);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
