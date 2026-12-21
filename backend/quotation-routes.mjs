@@ -4,6 +4,7 @@ import {appendPriceSheetRows, loadBillingCatalog, priceSheetId} from './billing-
 import {
   QuotationStore, applyOfficialQuote, decorateQuotations, emptyPayload, normalizePayload, previewApply, validateQuotationInput,
 } from './quotations.mjs';
+import {buildQuotationXlsx} from './quotation-xlsx.mjs';
 
 const send = (req, res, status, body) => sendJson(res, status, body, req);
 
@@ -41,6 +42,18 @@ export async function handleQuotations(req, res, {
   const dupMatch = p.match(/^\/api\/organizations\/([^/]+)\/quotations\/([^/]+)\/duplicate$/);
   const previewMatch = p.match(/^\/api\/organizations\/([^/]+)\/quotations\/([^/]+)\/preview-apply$/);
   const applyMatch = p.match(/^\/api\/organizations\/([^/]+)\/quotations\/([^/]+)\/apply$/);
+  if (p === '/api/quotations/export-xlsx' && method === 'POST') {
+    const body = await readJson(req);
+    const {buffer, filename} = await buildQuotationXlsx(body);
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="quotation.xlsx"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'Content-Length': String(buffer.length),
+      'Cache-Control': 'no-store',
+    });
+    res.end(buffer);
+    return true;
+  }
   if (!listMatch && !previewUnsaved && !oneMatch && !dupMatch && !previewMatch && !applyMatch) return false;
 
   const orgId = decodeURIComponent((listMatch || previewUnsaved || oneMatch || dupMatch || previewMatch || applyMatch)[1]);

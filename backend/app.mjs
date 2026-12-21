@@ -90,16 +90,16 @@ export function createHandler({store,config,htmlPath,line,ai=extractDraft,queryA
   let html=await readFile(htmlPath,'utf8');
   if(publicDir){
     try{
-      const js=Buffer.concat(await Promise.all(['hr-app.js','finance-app.js','inbox-app.js','quotation-app.js','quotation-assets.js','html2canvas.min.js'].map(f=>readFile(nodePath.join(publicDir,f)).catch(()=>Buffer.alloc(0)))));
+      const js=Buffer.concat(await Promise.all(['hr-app.js','finance-app.js','inbox-app.js','quotation-app.js','quotation-assets.js','html2canvas.min.js','jspdf.umd.min.js'].map(f=>readFile(nodePath.join(publicDir,f)).catch(()=>Buffer.alloc(0)))));
       const css=Buffer.concat(await Promise.all(['hr.css','quotation.css'].map(f=>readFile(nodePath.join(publicDir,f)).catch(()=>Buffer.alloc(0)))));
       const ver=createHash('sha1').update(js).update(css).digest('hex').slice(0,10);
-      html=html.replaceAll('href="/hr.css"','href="/hr.css?v='+ver+'"').replaceAll('href="/quotation.css"','href="/quotation.css?v='+ver+'"').replaceAll('src="/hr-app.js"','src="/hr-app.js?v='+ver+'"').replaceAll('src="/finance-app.js"','src="/finance-app.js?v='+ver+'"').replaceAll('src="/inbox-app.js"','src="/inbox-app.js?v='+ver+'"').replaceAll('src="/quotation-assets.js"','src="/quotation-assets.js?v='+ver+'"').replaceAll('src="/html2canvas.min.js"','src="/html2canvas.min.js?v='+ver+'"').replaceAll('src="/quotation-app.js"','src="/quotation-app.js?v='+ver+'"');
+      html=html.replaceAll('href="/hr.css"','href="/hr.css?v='+ver+'"').replaceAll('href="/quotation.css"','href="/quotation.css?v='+ver+'"').replaceAll('src="/hr-app.js"','src="/hr-app.js?v='+ver+'"').replaceAll('src="/finance-app.js"','src="/finance-app.js?v='+ver+'"').replaceAll('src="/inbox-app.js"','src="/inbox-app.js?v='+ver+'"').replaceAll('src="/quotation-assets.js"','src="/quotation-assets.js?v='+ver+'"').replaceAll('src="/html2canvas.min.js"','src="/html2canvas.min.js?v='+ver+'"').replaceAll('src="/jspdf.umd.min.js"','src="/jspdf.umd.min.js?v='+ver+'"').replaceAll('src="/quotation-app.js"','src="/quotation-app.js?v='+ver+'"');
     }catch{}
   }
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
   res.end(html.replace('</head>','<meta name="companybrain-runtime" content="nas"></head>'));
   return}
- if(req.method==='GET'&&publicDir&&['/hr-app.js','/hr.css','/finance-app.js','/inbox-app.js','/repairs-app.js','/quotation-app.js','/quotation.css','/quotation-assets.js','/html2canvas.min.js'].includes(path)){
+ if(req.method==='GET'&&publicDir&&['/hr-app.js','/hr.css','/finance-app.js','/inbox-app.js','/repairs-app.js','/quotation-app.js','/quotation.css','/quotation-assets.js','/html2canvas.min.js','/jspdf.umd.min.js'].includes(path)){
   const file=nodePath.join(publicDir,path.slice(1));
   const type=path.endsWith('.css')?'text/css; charset=utf-8':'application/javascript; charset=utf-8';
   const versioned=new URL(req.url,'http://localhost').searchParams.has('v');
