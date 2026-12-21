@@ -37,10 +37,11 @@ function calcItem(item, header) {
   const original = round1(Number(item.price) || 0);
   const up = round1(original * (1 + (Number(header.pct) || 0) / 100));
   const diff = round1(up - original);
-  const neg = (item.neg === '' || item.neg == null) ? up : round1(Number(item.neg));
+  const hasNeg = item.neg !== '' && item.neg != null && Number.isFinite(Number(item.neg));
+  const neg = hasNeg ? round1(Number(item.neg)) : up;
   const negdiff = round1(neg - original);
   const unit = quotedPrice(item, header.calcMode, header) ?? (
-    header.calcMode === 'up' ? up : header.calcMode === 'neg' ? neg : original
+    header.calcMode === 'original' ? original : header.calcMode === 'neg' ? neg : (hasNeg ? neg : up)
   );
   return {original, up, diff, neg, negdiff, unit};
 }

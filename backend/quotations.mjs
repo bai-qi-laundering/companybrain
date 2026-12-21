@@ -246,12 +246,12 @@ export function quotedPrice(item, calcMode, header = {}) {
   const original = parsePriceCell(item?.price);
   if (original === null) return null;
   const rounded = roundHalfUp1(original);
-  if (calcMode === 'up') return roundHalfUp1(rounded * (1 + (Number(header.pct) || 0) / 100));
-  if (calcMode === 'neg') {
-    if (item?.neg !== '' && item?.neg != null && parsePriceCell(item.neg) !== null) return roundHalfUp1(item.neg);
-    return roundHalfUp1(rounded * (1 + (Number(header.pct) || 0) / 100));
-  }
-  return rounded;
+  const up = roundHalfUp1(rounded * (1 + (Number(header.pct) || 0) / 100));
+  const hasNeg = item?.neg !== '' && item?.neg != null && parsePriceCell(item.neg) !== null;
+  const neg = hasNeg ? roundHalfUp1(item.neg) : up;
+  if (calcMode === 'original') return rounded;
+  if (calcMode === 'neg') return neg;
+  return hasNeg ? neg : up;
 }
 
 /** Partial update: listed items keep other effective dates; same name+date is replaced. Unlisted prices and all priceNotes stay. */
