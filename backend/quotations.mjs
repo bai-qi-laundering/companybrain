@@ -8,6 +8,23 @@ export const QUOTATION_CATEGORIES = ['房務', '餐廳', '制服', '客衣', '�
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), {status}); };
 
+export const QUOTATION_COLUMN_KEYS = ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'neg', 'negdiff', 'unitPrice', 'note'];
+export const QUOTATION_PRICE_COLUMN_KEYS = ['original', 'up', 'diff', 'neg', 'negdiff'];
+export function defaultQuotationColumns(mode) {
+  return mode === 'internal'
+    ? ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'note']
+    : ['index', 'name', 'spec', 'unit', 'unitPrice', 'note'];
+}
+export function normalizeQuotationColumns(raw, mode = 'customer') {
+  const chosen = Array.isArray(raw) ? raw.filter((key) => QUOTATION_COLUMN_KEYS.includes(key)) : [];
+  if (!chosen.length) return defaultQuotationColumns(mode);
+  if (chosen.every((key) => QUOTATION_PRICE_COLUMN_KEYS.includes(key))) {
+    const base = defaultQuotationColumns(mode).filter((key) => key !== 'unitPrice' || mode !== 'internal');
+    return [...base, ...chosen.filter((key) => !base.includes(key))];
+  }
+  return QUOTATION_COLUMN_KEYS.filter((key) => chosen.includes(key));
+}
+
 export const DEFAULT_TERMS = `※報價有效期限：本報價單自報價日起 30天內有效，逾期需重新確認價格。
 ※付款相關事宜：1.對帳單於每月5日前送達。
 　　　　　　　　2.次月31日前以匯款或支票付款。
@@ -182,10 +199,7 @@ export function normalizePayload(input, {orgName = '', category = '房務'} = {}
     validUntil: DATE.test(headerIn.validUntil) ? headerIn.validUntil : '',
     validUntilManual: headerIn.validUntilManual === true,
     previewMode: headerIn.previewMode === 'internal' ? 'internal' : 'customer',
-    columns: (() => {
-      const chosen = Array.isArray(headerIn.columns) ? headerIn.columns.filter((key) => ['original', 'up', 'neg', 'diff'].includes(key)).slice(0, 4) : [];
-      return chosen.length ? chosen : ['original', 'up', 'neg', 'diff'];
-    })(),
+    columns: normalizeQuotationColumns(headerIn.columns, headerIn.previewMode === 'internal' ? 'internal' : 'customer'),
     quoteNo: text(headerIn.quoteNo, 40),
     contact: text(headerIn.contact, 40),
     phone: text(headerIn.phone, 40),

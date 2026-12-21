@@ -9,6 +9,7 @@ import {openPglite} from '../scripts/pglite-pool.mjs';
 import {
   QuotationStore, mergeOrgPrices, previewApply, importQuotations, quotedPrice,
   DEFAULT_TERMS, classifyOfficialQuotes, decorateQuotations, resolveOrgPrices, taipeiToday, normalizePayload,
+  normalizeQuotationColumns, defaultQuotationColumns,
 } from '../backend/quotations.mjs';
 import {
   catalogPrice, formatPriceSheetAppendRow, sheetPricesFromRows, appendPriceSheetRows,
@@ -132,7 +133,7 @@ test('quotation CRUD, version history, CSRF and public editor assets', async () 
     assert.match(css, /content:attr\(data-label\)/);
     const app = await (await ctx.api('/quotation-app.js')).text();
     assert.match(app, /calcMode: 'up'/);
-    assert.match(app, /內部核價表可左右滑動/);
+    assert.match(app, /欄位較多時可左右滑動查看完整表格/);
     for (const label of ['內部核價版（給老闆）', '客戶正式版（出 PDF）', '+5%', '+10%', '+15%', '+20%', '重設 0%', '套用議價幅度至全部品項', '議價改回跟隨漲價', '依報價日重算有效期限（+30 天）', '適合寬度', '複製 / 下載高清圖片', '匯出 JSON 備份', '匯入 JSON']) {
       assert.match(app, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     }
@@ -482,6 +483,61 @@ test('multiline terms, default template, textarea and TERMS header stay intact',
     const html = await (await ctx.api('/')).text();
     assert.match(html, /已排程價格/);
     assert.match(html, /resolveOrgPriceRows/);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('column visibility checkboxes persist and paper title stays clean', async () => {
+  assert.deepEqual(defaultQuotationColumns('internal'), ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'note']);
+  assert.deepEqual(defaultQuotationColumns('customer'), ['index', 'name', 'spec', 'unit', 'unitPrice', 'note']);
+  assert.deepEqual(
+    normalizeQuotationColumns(['original', 'up', 'neg', 'diff'], 'internal'),
+    ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'note', 'neg'],
+  );
+  assert.deepEqual(
+    normalizeQuotationColumns(['index', 'name', 'original', 'neg', 'negdiff', 'note'], 'internal'),
+    ['index', 'name', 'original', 'neg', 'negdiff', 'note'],
+  );
+  const normalized = normalizePayload({
+    header: {companyName: '洲際', quoteDate: '2026-03-01', previewMode: 'internal', columns: ['original', 'up', 'diff', 'neg', 'negdiff', 'spec', 'unit', 'note']},
+  });
+  assert.deepEqual(normalized.header.columns, ['spec', 'unit', 'original', 'up', 'diff', 'neg', 'negdiff', 'note']);
+
+  const ctx = await start();
+  try {
+    const created = await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', versionNote: '欄位',
+      payload: {
+        header: {
+          companyName: '洲際', quoteDate: '2026-03-01', previewMode: 'internal',
+          columns: ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'neg', 'negdiff', 'note'],
+        },
+        sections: [{department: '房務', items: [{name: '浴巾', unit: '件', price: 10, spec: '70x140', note: '含稅前'}]}],
+      },
+    });
+    assert.equal(created.status, 200);
+    const quote = (await created.json()).quotation;
+    assert.deepEqual(quote.payload.header.columns, ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'neg', 'negdiff', 'note']);
+    const listed = await (await ctx.api('/api/organizations/hotel1/quotations')).json();
+    assert.deepEqual(listed.quotations[0].payload.header.columns, quote.payload.header.columns);
+
+    const app = await (await ctx.api('/quotation-app.js')).text();
+    const css = await (await ctx.api('/quotation.css')).text();
+    for (const label of ['顯示欄位', '項次', '品名', '規格', '單位', '原價', '漲價', '差價', '議價', '議價差價', '單價', '備註']) {
+      assert.match(app, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    }
+    assert.match(app, /data-col=/);
+    assert.match(app, /negdiff/);
+    assert.match(app, /內部核價版（給老闆）/);
+    assert.match(app, /客戶正式版（出 PDF）/);
+    assert.doesNotMatch(app, /q-mode/);
+    assert.doesNotMatch(app, /<div class="q-mode">/);
+    assert.match(app, /<div class="q-title"><div class="zh">報 價 單<\/div><div class="en">QUOTATION<\/div><\/div>/);
+    assert.match(css, /\.q-terms\{[^}]*align-items:center/);
+    assert.match(css, /\.q-terms img\{width:116px;height:116px/);
+    assert.match(css, /@media print\{[\s\S]*\.q-terms img\{width:116px;height:116px\}/);
   } finally {
     ctx.server.close();
     await ctx.db.close();
