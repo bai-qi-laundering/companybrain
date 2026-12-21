@@ -8,6 +8,32 @@ export const QUOTATION_CATEGORIES = ['房務', '餐廳', '制服', '客衣', '�
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), {status}); };
 
+export const QUOTATION_COLUMN_KEYS = ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'neg', 'negdiff', 'unitPrice', 'note'];
+export const QUOTATION_PRICE_COLUMN_KEYS = ['original', 'up', 'diff', 'neg', 'negdiff'];
+export function defaultQuotationColumns(mode) {
+  return mode === 'internal'
+    ? ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'note']
+    : ['index', 'name', 'spec', 'unit', 'unitPrice', 'note'];
+}
+export function normalizeQuotationColumns(raw, mode = 'customer') {
+  const chosen = Array.isArray(raw) ? raw.filter((key) => QUOTATION_COLUMN_KEYS.includes(key)) : [];
+  if (!chosen.length) return defaultQuotationColumns(mode);
+  if (chosen.every((key) => QUOTATION_PRICE_COLUMN_KEYS.includes(key))) {
+    const base = defaultQuotationColumns(mode).filter((key) => key !== 'unitPrice' || mode !== 'internal');
+    return [...base, ...chosen.filter((key) => !base.includes(key))];
+  }
+  return QUOTATION_COLUMN_KEYS.filter((key) => chosen.includes(key));
+}
+
+export const DEFAULT_TERMS = `※報價有效期限：本報價單自報價日起 30天內有效，逾期需重新確認價格。
+※付款相關事宜：1.對帳單於每月5日前送達。
+　　　　　　　　2.次月31日前以匯款或支票付款。
+　　　　　　　　3.支票票期為一個月。
+※洗滌物品未列出者，以雙方議價訂定之。
+※本公司報價皆不含稅。
+※因農曆春節期間（小年夜至初三）因應勞基法。春節期間所有報價單價將調漲 30%。
+※目前有服務五星級飯店：然一、洲際、日航、H2O、承億`;
+
 export const QUOTATION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS cb_quotations (
   id text PRIMARY KEY,
@@ -25,11 +51,99 @@ CREATE TABLE IF NOT EXISTS cb_quotations (
   applied_summary jsonb
 );
 CREATE INDEX IF NOT EXISTS cb_quotations_org ON cb_quotations (org_id, created_at DESC);
-CREATE UNIQUE INDEX IF NOT EXISTS cb_quotations_one_official
-  ON cb_quotations (org_id, category) WHERE is_official;
+DROP INDEX IF EXISTS cb_quotations_one_official;
+CREATE UNIQUE INDEX IF NOT EXISTS cb_quotations_one_official_date
+  ON cb_quotations (org_id, category, effective_date) WHERE is_official;
 `;
 
 const text = (v, max = 200) => String(v ?? '').trim().slice(0, max);
+const multilineText = (v, max = 4000) => String(v ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').slice(0, max);
+
+export function taipeiToday(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'}).format(now);
+}
+
+export function normalizeOrgPriceDate(value) {
+  const raw = String(value ?? '').trim();
+  const dashed = normalizePriceDate(raw);
+  if (dashed) return dashed;
+  const match = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(raw);
+  return match ? normalizePriceDate(`${match[1]}-${match[2]}-${match[3]}`) : null;
+}
+
+export function headerNote(raw) {
+  const note = multilineText(raw, 4000);
+  return note.trim() ? note : DEFAULT_TERMS;
+}
+
+/** Classify official quotes for each category against Asia/Taipei today. */
+export function classifyOfficialQuotes(quotes, today = taipeiToday()) {
+  const official = (quotes || []).filter((q) => q?.isOfficial && q.effectiveDate);
+  const byCategory = new Map();
+  for (const quote of official) {
+    if (!byCategory.has(quote.category)) byCategory.set(quote.category, []);
+    byCategory.get(quote.category).push(quote);
+  }
+  const statusById = {};
+  const active = [];
+  const scheduled = [];
+  const historical = [];
+  for (const list of byCategory.values()) {
+    const current = list
+      .filter((q) => q.effectiveDate <= today)
+      .sort((a, b) => String(b.effectiveDate).localeCompare(String(a.effectiveDate)) || String(b.id).localeCompare(String(a.id)))[0] || null;
+    for (const quote of list) {
+      let status = 'historical';
+      if (quote.effectiveDate > today) status = 'scheduled';
+      else if (current && quote.id === current.id) status = 'active';
+      statusById[quote.id] = status;
+      if (status === 'active') active.push(quote);
+      else if (status === 'scheduled') scheduled.push(quote);
+      else historical.push(quote);
+    }
+  }
+  return {today, statusById, active, scheduled, historical};
+}
+
+export function decorateQuotations(quotes, today = taipeiToday()) {
+  const classified = classifyOfficialQuotes(quotes, today);
+  return {
+    today: classified.today,
+    quotations: (quotes || []).map((quote) => ({
+      ...quote,
+      officialStatus: quote.isOfficial ? (classified.statusById[quote.id] || null) : null,
+    })),
+    officialActive: classified.active,
+    officialScheduled: classified.scheduled,
+    officialHistorical: classified.historical,
+  };
+}
+
+/** Resolve currently active vs scheduled org price rows by Asia/Taipei today. */
+export function resolveOrgPrices(prices, today = taipeiToday()) {
+  const rows = Array.isArray(prices) ? prices.filter((row) => Array.isArray(row) && row[0]) : [];
+  const byName = new Map();
+  for (const row of rows) {
+    if (!byName.has(row[0])) byName.set(row[0], []);
+    byName.get(row[0]).push(row);
+  }
+  const active = [];
+  const scheduled = [];
+  const historical = [];
+  for (const list of byName.values()) {
+    const dated = list.map((row) => ({row, date: normalizeOrgPriceDate(row[2])}));
+    const current = dated
+      .filter((item) => !item.date || item.date <= today)
+      .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
+      .at(-1) || null;
+    for (const item of dated) {
+      if (item.date && item.date > today) scheduled.push(item.row);
+      else if (current && item.row === current.row) active.push(item.row);
+      else historical.push(item.row);
+    }
+  }
+  return {today, active, scheduled, historical};
+}
 const numOrNull = (v) => {
   if (v === null || v === undefined || v === '') return null;
   const n = Number(v);
@@ -51,7 +165,7 @@ export function emptyPayload({orgName = '', category = '房務'} = {}) {
       preparer: '',
       contactWindow: '黃彥銘',
       contactMobile: '0912-931609',
-      note: '',
+      note: DEFAULT_TERMS,
       calcMode: 'up',
       pct: 0,
       negPct: 0,
@@ -85,10 +199,7 @@ export function normalizePayload(input, {orgName = '', category = '房務'} = {}
     validUntil: DATE.test(headerIn.validUntil) ? headerIn.validUntil : '',
     validUntilManual: headerIn.validUntilManual === true,
     previewMode: headerIn.previewMode === 'internal' ? 'internal' : 'customer',
-    columns: (() => {
-      const chosen = Array.isArray(headerIn.columns) ? headerIn.columns.filter((key) => ['original', 'up', 'neg', 'diff'].includes(key)).slice(0, 4) : [];
-      return chosen.length ? chosen : ['original', 'up', 'neg', 'diff'];
-    })(),
+    columns: normalizeQuotationColumns(headerIn.columns, headerIn.previewMode === 'internal' ? 'internal' : 'customer'),
     quoteNo: text(headerIn.quoteNo, 40),
     contact: text(headerIn.contact, 40),
     phone: text(headerIn.phone, 40),
@@ -96,7 +207,7 @@ export function normalizePayload(input, {orgName = '', category = '房務'} = {}
     preparer: text(headerIn.preparer, 40),
     contactWindow: text(headerIn.contactWindow, 40) || '黃彥銘',
     contactMobile: text(headerIn.contactMobile, 40) || '0912-931609',
-    note: text(headerIn.note, 500),
+    note: headerNote(headerIn.note),
     calcMode,
     pct: numOrNull(headerIn.pct) ?? 0,
     negPct: numOrNull(headerIn.negPct) ?? 0,
@@ -143,7 +254,7 @@ export function quotedPrice(item, calcMode, header = {}) {
   return rounded;
 }
 
-/** Partial update: listed items get [name, price, effectiveDate]; unlisted prices and all priceNotes stay. */
+/** Partial update: listed items keep other effective dates; same name+date is replaced. Unlisted prices and all priceNotes stay. */
 export function mergeOrgPrices(org, items, effectiveDate) {
   const date = normalizePriceDate(effectiveDate);
   if (!date) fail('啟用日必須是 YYYY-MM-DD');
@@ -156,7 +267,7 @@ export function mergeOrgPrices(org, items, effectiveDate) {
     if (!name || price === null) continue;
     if (seen.has(name)) continue;
     seen.add(name);
-    const idx = prices.findIndex((row) => Array.isArray(row) && row[0] === name);
+    const idx = prices.findIndex((row) => Array.isArray(row) && row[0] === name && normalizeOrgPriceDate(row[2]) === date);
     if (idx >= 0) prices[idx] = [name, price, date];
     else prices.push([name, price, date]);
   }
@@ -228,7 +339,7 @@ export class QuotationStore {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      if (fields.isOfficial) await this.supersede(client, orgId, fields.category);
+      if (fields.isOfficial) await this.supersede(client, orgId, fields.category, fields.effectiveDate);
       const {rows} = await client.query(
         `INSERT INTO cb_quotations (id, org_id, category, title, version_note, effective_date, is_official, payload)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
@@ -247,7 +358,7 @@ export class QuotationStore {
       await client.query('BEGIN');
       const current = await client.query('SELECT * FROM cb_quotations WHERE org_id=$1 AND id=$2 FOR UPDATE', [orgId, id]);
       if (!current.rows[0]) { await client.query('ROLLBACK'); return null; }
-      if (fields.isOfficial) await this.supersede(client, orgId, fields.category, id);
+      if (fields.isOfficial) await this.supersede(client, orgId, fields.category, fields.effectiveDate, id);
       const {rows} = await client.query(
         `UPDATE cb_quotations SET category=$3, title=$4, version_note=$5, effective_date=$6, is_official=$7,
            superseded_at=CASE WHEN $7 THEN NULL ELSE superseded_at END,
@@ -261,11 +372,12 @@ export class QuotationStore {
       throw err;
     } finally { client.release(); }
   }
-  async supersede(client, orgId, category, exceptId = null) {
+  async supersede(client, orgId, category, effectiveDate, exceptId = null) {
     await client.query(
       `UPDATE cb_quotations SET is_official=false, superseded_at=now(), updated_at=now()
-       WHERE org_id=$1 AND category=$2 AND is_official=true AND ($3::text IS NULL OR id<>$3)`,
-      [orgId, category, exceptId]);
+       WHERE org_id=$1 AND category=$2 AND is_official=true AND effective_date=$3
+         AND ($4::text IS NULL OR id<>$4)`,
+      [orgId, category, effectiveDate, exceptId]);
   }
   async markApplied(orgId, id, summary) {
     await this.ensure();
