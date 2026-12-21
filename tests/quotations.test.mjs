@@ -4,6 +4,8 @@ import http from 'node:http';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
 import {Store} from '../backend/store.mjs';
 import {createHandler} from '../backend/app.mjs';
 import {openPglite} from '../scripts/pglite-pool.mjs';
@@ -286,6 +288,9 @@ test('quoted prices round half up to one decimal and keep per-item negotiation o
   assert.equal(quotedPrice({price: 6.5}, 'up', {pct: 10}), 7.2);
   assert.equal(quotedPrice({price: 8.5, neg: ''}, 'neg', {pct: 10}), 9.4);
   assert.equal(quotedPrice({price: 8.5, neg: 8}, 'neg', {pct: 10}), 8);
+  assert.equal(quotedPrice({price: 10, neg: 12}, 'up', {pct: 10}), 12);
+  assert.equal(quotedPrice({price: 10, neg: ''}, 'up', {pct: 10}), 11);
+  assert.equal(quotedPrice({price: 10, neg: 12}, 'original', {pct: 10}), 10);
 });
 
 test('mergeOrgPrices keeps size notes and import dry-run writes nothing', async () => {
@@ -643,6 +648,133 @@ test('signature block, A4 portrait CSS, PDF export logic, and Excel xlsx downloa
     }));
     assert.equal(termsCell[0].alignment?.wrapText, true);
     assert.ok(priceRow || true);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+function loadQuotationApp() {
+  const src = readFileSync(path.join(root, 'public/quotation-app.js'), 'utf8');
+  const windowObj = {};
+  const sandbox = {window: windowObj, document: {}, console};
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox);
+  return {app: windowObj.CompanyQuotations, src};
+}
+
+test('manual item.neg overrides +10% unit price in frontend, official apply, and Excel', async () => {
+  const {app, src} = loadQuotationApp();
+  assert.equal(typeof app.calcItem, 'function');
+  assert.equal(app.calcItem({price: 10, neg: 12}, {calcMode: 'up', pct: 10}).unit, 12);
+  assert.equal(app.calcItem({price: 10, neg: ''}, {calcMode: 'up', pct: 10}).unit, 11);
+  assert.equal(app.calcItem({price: 10, neg: 12}, {calcMode: 'neg', pct: 10}).unit, 12);
+  assert.equal(app.calcItem({price: 10, neg: ''}, {calcMode: 'neg', pct: 10}).unit, 11);
+  assert.equal(app.calcItem({price: 10, neg: 12}, {calcMode: 'original', pct: 10}).unit, 10);
+  assert.match(src, /議價／自訂單價/);
+  assert.match(src, /el\.name === 'pct' \|\| el\.name === 'calcMode'/);
+  assert.match(src, /refreshAllItemLive/);
+
+  const preview = previewApply({
+    quotation: {
+      category: '房務',
+      effectiveDate: '2026-08-01',
+      payload: {
+        header: {companyName: '洲際', quoteDate: '2026-03-01', calcMode: 'up', pct: 10},
+        sections: [{department: '房務', items: [
+          {name: '浴巾', unit: '件', price: 10, neg: 12},
+          {name: '枕套', unit: '件', price: 10, neg: ''},
+        ]}],
+      },
+    },
+    org: hotel,
+    catalog: {sheetPrices: {}, customPrices: {}, rules: [], hotelNames: ['洲際'], warnings: []},
+    hotelName: '洲際',
+    skipUnchanged: false,
+  });
+  const byName = Object.fromEntries(preview.items.map((item) => [item.name, item]));
+  assert.equal(byName['浴巾'].newPrice, 12);
+  assert.equal(byName['枕套'].newPrice, 11);
+  assert.deepEqual(preview.sheetRows.find((row) => row[2] === '浴巾'), ['洲際', '房務', '浴巾', 12, '2026-08-01']);
+  assert.deepEqual(preview.sheetRows.find((row) => row[2] === '枕套'), ['洲際', '房務', '枕套', 11, '2026-08-01']);
+
+  const ctx = await start();
+  try {
+    const quote = (await (await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', title: '房務', versionNote: '手改單價', effectiveDate: '2026-08-01',
+      payload: {
+        header: {companyName: '洲際', quoteDate: '2026-03-01', calcMode: 'up', pct: 10},
+        sections: [{department: '房務', items: [
+          {name: '浴巾', unit: '件', price: 10, neg: 12},
+          {name: '枕套', unit: '件', price: 10, neg: ''},
+        ]}],
+      },
+    })).json()).quotation;
+    const applied = await ctx.api('/api/organizations/hotel1/quotations/' + quote.id + '/apply', 'POST', {
+      confirm: true, hotelName: '洲際', skipUnchanged: false,
+    });
+    assert.equal(applied.status, 200, await applied.clone().text());
+    const org = (await ctx.store.read()).organizations.find((o) => o.id === 'hotel1');
+    assert.deepEqual(org.prices.find((p) => p[0] === '浴巾' && p[2] === '2026-08-01'), ['浴巾', 12, '2026-08-01']);
+    assert.deepEqual(org.prices.find((p) => p[0] === '枕套' && p[2] === '2026-08-01'), ['枕套', 11, '2026-08-01']);
+    assert.deepEqual(ctx.appended.find((row) => row[2] === '浴巾' && row[4] === '2026-08-01'), ['洲際', '房務', '浴巾', 12, '2026-08-01']);
+    assert.deepEqual(ctx.appended.find((row) => row[2] === '枕套' && row[4] === '2026-08-01'), ['洲際', '房務', '枕套', 11, '2026-08-01']);
+
+    const require = createRequire(path.join(root, 'backend/package.json'));
+    const ExcelJS = require('exceljs');
+    const exported = await ctx.api('/api/quotations/export-xlsx', 'POST', {
+      category: '房務',
+      orgName: '洲際',
+      columns: ['index', 'name', 'unitPrice'],
+      payload: {
+        header: {companyName: '洲際', quoteDate: '2026-03-01', calcMode: 'up', pct: 10, previewMode: 'customer'},
+        sections: [{department: '房務', items: [
+          {name: '浴巾', unit: '件', price: 10, neg: 12},
+          {name: '枕套', unit: '件', price: 10, neg: ''},
+        ]}],
+      },
+    });
+    assert.equal(exported.status, 200, await exported.clone().text());
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await exported.arrayBuffer()));
+    const ws = wb.getWorksheet('報價單') || wb.worksheets[0];
+    const units = [];
+    ws.eachRow((row) => {
+      const name = String(row.getCell(2).value || '');
+      if (name === '浴巾' || name === '枕套') units.push([name, Number(row.getCell(3).value)]);
+    });
+    assert.deepEqual(units, [['浴巾', 12], ['枕套', 11]]);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('save and duplicate always prompt for 版本備註 and cancel aborts cleanly', async () => {
+  const {src} = loadQuotationApp();
+  assert.match(src, /promptVersionNote: true/);
+  assert.match(src, /askVersionNote\('請填寫版本備註（將顯示於版本紀錄）'/);
+  assert.match(src, /askVersionNote\('請填寫新版本的版本備註'/);
+  assert.match(src, /const note = prompt\(message, defaultNote\)/);
+  assert.match(src, /if \(note === null\) return \{cancelled: true\}/);
+  assert.match(src, /請填寫版本備註/);
+  assert.match(src, /if \(err\.cancelled\) return/);
+  assert.match(src, /（複製）/);
+  assert.doesNotMatch(src, /prompt\('請填寫版本說明'\)/);
+  assert.match(src, /saveDraft\(root, \{effectiveDate: data\.effectiveDate, isOfficial: false\}\)/);
+  assert.doesNotMatch(src, /data-official[\s\S]{0,400}promptVersionNote: true/);
+
+  const ctx = await start();
+  try {
+    const app = await (await ctx.api('/quotation-app.js')).text();
+    assert.match(app, /data-save/);
+    assert.match(app, /promptVersionNote: true/);
+    assert.match(app, /請填寫新版本的版本備註/);
+    const missing = await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', versionNote: '   ',
+      payload: payload([{name: '浴巾', price: 9}]),
+    });
+    assert.equal(missing.status, 400);
   } finally {
     ctx.server.close();
     await ctx.db.close();

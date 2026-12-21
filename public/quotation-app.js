@@ -86,13 +86,22 @@
     };
   }
 
+  function hasExplicitNeg(item) {
+    return item.neg !== '' && item.neg != null && Number.isFinite(Number(item.neg));
+  }
+
   function calcItem(item, header) {
     const original = round1(Number(item.price) || 0);
     const up = round1(original * (1 + (Number(header.pct) || 0) / 100));
     const diff = round1(up - original);
-    const neg = (item.neg === '' || item.neg == null) ? up : round1(Number(item.neg));
+    const hasNeg = hasExplicitNeg(item);
+    const neg = hasNeg ? round1(Number(item.neg)) : up;
     const negdiff = round1(neg - original);
-    const unit = header.calcMode === 'up' ? up : header.calcMode === 'neg' ? neg : original;
+    const unit = header.calcMode === 'original'
+      ? original
+      : header.calcMode === 'neg'
+        ? neg
+        : (hasNeg ? neg : up);
     return {original, up, diff, neg, negdiff, unit};
   }
 
@@ -314,7 +323,7 @@
           <label>規格／尺寸<input name="itemSpec" value="${esc(item.spec || '')}"></label>
           <label>單位<input name="itemUnit" value="${esc(item.unit || '件')}"></label>
           <label>原價<input name="itemPrice" type="number" step="0.1" value="${esc(item.price ?? '')}"></label>
-          <label>議價<input name="itemNeg" type="number" step="0.1" value="${esc(item.neg ?? '')}" placeholder="${fmt(c.up)}"></label>
+          <label>議價／自訂單價<input name="itemNeg" type="number" step="0.1" value="${esc(item.neg ?? '')}" placeholder="${fmt(c.up)}"></label>
           <label>備註<input name="itemNote" value="${esc(item.note || '')}"></label>
           <div class="quotation-item-live"><span>漲價 ${fmt(c.up)}</span><span>差價 ${fmt(c.diff)}</span><span>議價差價 ${fmt(c.negdiff)}</span><span>最終單價 ${fmt(c.unit)}</span></div>
           <div class="quotation-item-moves">
@@ -436,12 +445,41 @@
     applyPreviewChrome(root);
   }
 
+  function currentVersionNote(root) {
+    return String(root.querySelector('[name="versionNote"]')?.value || current?.versionNote || '');
+  }
+
+  function syncVersionNote(root, note) {
+    const input = root.querySelector('[name="versionNote"]');
+    if (input) input.value = note;
+    if (current) current.versionNote = note;
+  }
+
+  function askVersionNote(message, defaultNote) {
+    const note = prompt(message, defaultNote);
+    if (note === null) return {cancelled: true};
+    const trimmed = String(note).trim();
+    if (!trimmed) return {error: '請填寫版本備註'};
+    return {note: trimmed};
+  }
+
+  function cancelledError() {
+    const err = new Error('cancelled');
+    err.cancelled = true;
+    return err;
+  }
+
   async function saveDraft(root, extra = {}) {
-    const data = {...readForm(root), ...extra};
-    if (!data.versionNote.trim()) {
-      const note = prompt('請填寫版本說明');
-      if (!note) throw new Error('請填寫版本說明');
-      data.versionNote = note;
+    const {promptVersionNote, ...rest} = extra;
+    const data = {...readForm(root), ...rest};
+    const existingNote = String(data.versionNote || currentVersionNote(root) || '').trim();
+    const shouldPrompt = promptVersionNote === true || !existingNote;
+    if (shouldPrompt) {
+      const asked = askVersionNote('請填寫版本備註（將顯示於版本紀錄）', currentVersionNote(root) || existingNote);
+      if (asked.cancelled) throw cancelledError();
+      if (asked.error) throw new Error(asked.error);
+      data.versionNote = asked.note;
+      syncVersionNote(root, asked.note);
     }
     const path = '/api/organizations/' + encodeURIComponent(ctx.orgId) + '/quotations' + (current.id ? '/' + encodeURIComponent(current.id) : '');
     const saved = await ctx.api(path, current.id ? 'PUT' : 'POST', {
@@ -754,13 +792,18 @@
       render(root);
     });
     root.querySelector('[data-save]')?.addEventListener('click', async () => {
-      try { await saveDraft(root); render(root); ctx.notify('報價版本已儲存'); if (ctx.onSaved) ctx.onSaved(); }
-      catch (err) { ctx.notify(err.message || '儲存失敗'); }
+      try { await saveDraft(root, {promptVersionNote: true}); render(root); ctx.notify('報價版本已儲存'); if (ctx.onSaved) ctx.onSaved(); }
+      catch (err) { if (err.cancelled) return; ctx.notify(err.message || '儲存失敗'); }
     });
     root.querySelector('[data-dup]')?.addEventListener('click', async () => {
       try {
-        const note = (root.querySelector('[name="versionNote"]')?.value || '').trim() || ('複製自 ' + (current.versionNote || current.title));
-        const saved = await ctx.api('/api/organizations/' + encodeURIComponent(ctx.orgId) + '/quotations/' + encodeURIComponent(current.id) + '/duplicate', 'POST', {versionNote: note});
+        const inputNote = (root.querySelector('[name="versionNote"]')?.value || '').trim();
+        const baseNote = inputNote || current.versionNote || current.title || '';
+        const defaultNote = baseNote.endsWith('（複製）') ? baseNote : (baseNote + '（複製）');
+        const asked = askVersionNote('請填寫新版本的版本備註', defaultNote);
+        if (asked.cancelled) return;
+        if (asked.error) { ctx.notify(asked.error); return; }
+        const saved = await ctx.api('/api/organizations/' + encodeURIComponent(ctx.orgId) + '/quotations/' + encodeURIComponent(current.id) + '/duplicate', 'POST', {versionNote: asked.note});
         current = saved.quotation; dirty = false; await reload(); render(root); ctx.notify('已複製成新版本');
       } catch (err) { ctx.notify(err.message || '複製失敗'); }
     });
@@ -781,7 +824,7 @@
           ctx.notify(result.summary?.sheet?.error ? '客戶價格已更新，但價格總表寫入失敗：' + result.summary.sheet.error : (scheduled ? '已排程正式報價，將於 ' + data.effectiveDate + ' 生效' : '正式報價已寫入'));
           if (ctx.onSaved) ctx.onSaved();
         });
-      } catch (err) { ctx.notify(err.message || '無法產生差異預覽'); }
+      } catch (err) { if (err.cancelled) return; ctx.notify(err.message || '無法產生差異預覽'); }
     });
     root.querySelector('[data-print]')?.addEventListener('click', () => {
       syncCurrent(root);
@@ -875,6 +918,22 @@
       }
     });
     bindPreviewTools(root);
+    const refreshItemLive = (row, header) => {
+      if (!row) return;
+      const item = {
+        price: row.querySelector('[name="itemPrice"]')?.value,
+        neg: row.querySelector('[name="itemNeg"]')?.value,
+      };
+      const c = calcItem(item, header);
+      const live = row.querySelector('.quotation-item-live');
+      if (live) live.innerHTML = `<span>漲價 ${fmt(c.up)}</span><span>差價 ${fmt(c.diff)}</span><span>議價差價 ${fmt(c.negdiff)}</span><span>最終單價 ${fmt(c.unit)}</span>`;
+      const neg = row.querySelector('[name="itemNeg"]');
+      if (neg) neg.placeholder = fmt(c.up);
+    };
+    const refreshAllItemLive = () => {
+      const header = current?.payload?.header || {};
+      root.querySelectorAll('.quotation-item').forEach((row) => refreshItemLive(row, header));
+    };
     const applyColumnToggle = (el) => {
       if (!el?.dataset?.col) return true;
       const key = el.dataset.col;
@@ -900,17 +959,10 @@
         }
         syncCurrent(root);
         refreshPaper(root);
-        const row = el.closest('.quotation-item');
-        if (row && (el.name === 'itemPrice' || el.name === 'itemNeg')) {
-          const item = {
-            price: row.querySelector('[name="itemPrice"]')?.value,
-            neg: row.querySelector('[name="itemNeg"]')?.value,
-          };
-          const c = calcItem(item, current.payload.header);
-          const live = row.querySelector('.quotation-item-live');
-          if (live) live.innerHTML = `<span>漲價 ${fmt(c.up)}</span><span>差價 ${fmt(c.diff)}</span><span>議價差價 ${fmt(c.negdiff)}</span><span>最終單價 ${fmt(c.unit)}</span>`;
-          const neg = row.querySelector('[name="itemNeg"]');
-          if (neg) neg.placeholder = fmt(c.up);
+        if (el.name === 'pct' || el.name === 'calcMode') refreshAllItemLive();
+        else {
+          const row = el.closest('.quotation-item');
+          if (row && (el.name === 'itemPrice' || el.name === 'itemNeg')) refreshItemLive(row, current.payload.header);
         }
       });
       el.addEventListener('change', () => {
@@ -918,11 +970,13 @@
         dirty = true;
         syncCurrent(root);
         refreshPaper(root);
+        if (el.name === 'pct' || el.name === 'calcMode') refreshAllItemLive();
       });
     });
   }
 
   window.CompanyQuotations = {
+    calcItem,
     isDirty() { return dirty; },
     async mount(root, options) {
       ctx = options || {};
