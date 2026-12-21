@@ -3,6 +3,8 @@
   'use strict';
   const CATS = ['房務', '餐廳', '制服', '客衣', '其他'];
   const COLS = {original: '原價', up: '漲價後', neg: '議價價', diff: '漲幅'};
+  const DEFAULT_TERMS = '※報價有效期限：本報價單自報價日起 30天內有效，逾期需重新確認價格。\n※付款相關事宜：1.對帳單於每月5日前送達。\n　　　　　　　　2.次月31日前以匯款或支票付款。\n　　　　　　　　3.支票票期為一個月。\n※洗滌物品未列出者，以雙方議價訂定之。\n※本公司報價皆不含稅。\n※因農曆春節期間（小年夜至初三）因應勞基法。春節期間所有報價單價將調漲 30%。\n※目前有服務五星級飯店：然一、洲際、日航、H2O、承億';
+  const termsText = (note) => String(note || '').trim() ? String(note) : DEFAULT_TERMS;
   const FONT_SCALES = {standard: 0.92, large: 1, xlarge: 1.14};
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const today = () => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date());
@@ -59,7 +61,7 @@
           preparer: '',
           contactWindow: '黃彥銘',
           contactMobile: '0912-931609',
-          note: '',
+          note: DEFAULT_TERMS,
           calcMode: 'up',
           pct: 0,
           negPct: 0,
@@ -134,6 +136,43 @@
     return columns.filter((key) => COLS[key]);
   }
 
+  function classifyOfficial(list, day) {
+    const official = (list || []).filter((q) => q.isOfficial && q.effectiveDate);
+    const byCategory = {};
+    official.forEach((q) => { (byCategory[q.category] ||= []).push(q); });
+    const statusById = {};
+    const active = [];
+    const scheduled = [];
+    const historical = [];
+    Object.values(byCategory).forEach((group) => {
+      const current = group.filter((q) => q.effectiveDate <= day).sort((a, b) => String(b.effectiveDate).localeCompare(String(a.effectiveDate)))[0] || null;
+      group.forEach((q) => {
+        let status = 'historical';
+        if (q.effectiveDate > day) status = 'scheduled';
+        else if (current && q.id === current.id) status = 'active';
+        statusById[q.id] = status;
+        if (status === 'active') active.push(q);
+        else if (status === 'scheduled') scheduled.push(q);
+        else historical.push(q);
+      });
+    });
+    return {statusById, active, scheduled, historical};
+  }
+
+  function officialBadge(quote, status) {
+    if (!quote?.isOfficial) return '';
+    if (status === 'scheduled') return `<span class="quotation-badge quotation-badge-scheduled">已排程正式 · 預計 ${esc(quote.effectiveDate)} 生效</span>`;
+    if (status === 'historical') return '<span class="quotation-badge quotation-badge-historical">歷史正式</span>';
+    return '<span class="quotation-badge">目前正式報價</span>';
+  }
+
+  function officialHeaderText(list, day) {
+    const classified = classifyOfficial(list, day);
+    const active = classified.active.map((q) => q.category + (q.effectiveDate ? '（' + q.effectiveDate + '）' : '')).join('、') || '尚無';
+    const scheduled = classified.scheduled.map((q) => q.category + '（' + q.effectiveDate + ' 生效）').join('、');
+    return scheduled ? `目前正式報價：${active}。已排程正式報價：${scheduled}` : `目前正式報價：${active}`;
+  }
+
   function paperHtml(quote) {
     const header = quote.payload.header || {};
     const assets = window.QuotationAssets || {};
@@ -177,7 +216,10 @@
       </div>
       ${body}
       <div class="q-sum">共 ${count} 項 · 報價皆不含稅${previewMode === 'internal' ? ' · 漲幅＝漲價後－原價' : ''}</div>
-      <div class="q-terms"><div>${esc(header.note || '※洗滌物品未列出者，以雙方議價訂定之。※本公司報價皆不含稅。')}</div>${assets.qr ? `<img alt="聯絡 QR" src="${assets.qr}">` : ''}</div>
+      <div class="q-terms-block">
+        <div class="q-terms-head">交易條款與備註  TERMS &amp; CONDITIONS</div>
+        <div class="q-terms"><div class="q-terms-text">${esc(termsText(header.note))}</div>${assets.qr ? `<img alt="聯絡 QR" src="${assets.qr}">` : ''}</div>
+      </div>
     </article>`;
   }
 
@@ -215,7 +257,8 @@
           <button type="button" data-clear-neg>議價改回跟隨漲價</button>
         </div>
         <p class="quotation-note quotation-wide">漲價＝原價 ×（1＋漲幅％），四捨五入至小數點後一位。議價空白時自動跟隨漲價；可逐項覆寫。</p>
-        <label class="quotation-wide">備註<textarea name="headerNote">${esc(h.note || '')}</textarea></label>
+        <label class="quotation-wide">交易條款與備註<textarea name="headerNote" rows="8">${esc(termsText(h.note))}</textarea></label>
+        <div class="quotation-wide quotation-inline-actions"><button type="button" data-apply-terms>套用公版條款</button></div>
         <input type="hidden" name="quoteNo" value="${esc(h.quoteNo || '')}">
         <input type="hidden" name="contactWindow" value="${esc(h.contactWindow || '黃彥銘')}">
         <input type="hidden" name="contactMobile" value="${esc(h.contactMobile || '0912-931609')}">
@@ -252,7 +295,7 @@
         <button type="button" data-import-json>匯入 JSON</button>
         <input type="file" accept=".json,application/json" data-json-file hidden>
       </div>
-      <p class="quotation-note">正式報價會先跳出寫入前差異比對，確認後才更新客戶價格與價格總表。同一客戶可同時保留房務、餐廳、制服等多份正式報價。</p>
+      <p class="quotation-note">正式報價會先跳出寫入前差異比對，確認後才更新客戶價格與價格總表。同一客戶可同時保留房務、餐廳、制服等多份正式報價；同一部門也可依不同啟用日並存，時間到自動切換。</p>
     </div>`;
   }
 
@@ -292,9 +335,10 @@
   }
 
   function render(root) {
-    const official = quotes.filter((q) => q.isOfficial).map((q) => q.category).join('、') || '尚無';
+    const day = today();
+    const classified = classifyOfficial(quotes, day);
     root.innerHTML = `<section class="panel quotation-panel">
-      <div class="quotation-head"><div><h2>報價單編輯器</h2><p class="quotation-note">目前正式報價：${esc(official)}。歷史版本可查看、複製、匯出或標成正式報價。</p></div>
+      <div class="quotation-head"><div><h2>報價單編輯器</h2><p class="quotation-note">${esc(officialHeaderText(quotes, day))}。歷史版本可查看、複製、匯出或標成正式報價。</p></div>
       <button type="button" class="primary" data-new>＋ 新報價</button></div>
       <div class="quotation-mode" role="tablist" aria-label="報價版本">
         <button type="button" data-preview-mode="internal" class="${previewMode === 'internal' ? 'on' : ''}">內部核價版（給老闆）</button>
@@ -302,7 +346,7 @@
       </div>
       <div class="quotation-mobile-tabs"><button type="button" data-pane="edit" class="${pane === 'edit' ? 'on' : ''}">編輯</button><button type="button" data-pane="preview" class="${pane === 'preview' ? 'on' : ''}">預覽</button></div>
       <div class="quotation-layout" data-pane="${pane}">
-        <div class="quotation-versions">${quotes.map((q) => `<button type="button" class="quotation-version${current && current.id === q.id ? ' active' : ''}" data-open="${esc(q.id)}"><strong>${esc(q.category)} · ${esc(q.title)}${q.isOfficial ? '<span class="quotation-badge">正式報價</span>' : ''}</strong><small>${esc(q.versionNote)} · ${esc((q.updatedAt || q.createdAt || '').toString().slice(0, 10))}${q.effectiveDate ? ' · 啟用 ' + esc(q.effectiveDate) : ''}</small></button>`).join('') || '<div class="empty">還沒有報價版本。</div>'}</div>
+        <div class="quotation-versions">${quotes.map((q) => `<button type="button" class="quotation-version${current && current.id === q.id ? ' active' : ''}" data-open="${esc(q.id)}"><strong>${esc(q.category)} · ${esc(q.title)}${officialBadge(q, q.officialStatus || classified.statusById[q.id])}</strong><small>${esc(q.versionNote)} · ${esc((q.updatedAt || q.createdAt || '').toString().slice(0, 10))}${q.effectiveDate ? ' · 啟用 ' + esc(q.effectiveDate) : ''}</small></button>`).join('') || '<div class="empty">還沒有報價版本。</div>'}</div>
         <div>${editorHtml(current)}<div class="quotation-paper-wrap">${previewToolsHtml()}</div></div>
       </div>
     </section>
@@ -480,6 +524,13 @@
       dirty = true;
       render(root);
     });
+    root.querySelector('[data-apply-terms]')?.addEventListener('click', () => {
+      const note = root.querySelector('[name="headerNote"]');
+      if (note) note.value = DEFAULT_TERMS;
+      syncCurrent(root);
+      dirty = true;
+      refreshPaper(root);
+    });
     root.querySelector('[data-recalc-date]')?.addEventListener('click', () => {
       const quoteDate = root.querySelector('[name="quoteDate"]')?.value;
       if (!quoteDate) return;
@@ -574,7 +625,8 @@
             confirm: true, hotelName, skipUnchanged, effectiveDate: data.effectiveDate, payload: current.payload, category: current.category, versionNote: current.versionNote, title: current.title,
           });
           current = result.quotation; dirty = false; await reload(); render(root);
-          ctx.notify(result.summary?.sheet?.error ? '客戶價格已更新，但價格總表寫入失敗：' + result.summary.sheet.error : '正式報價已寫入');
+          const scheduled = data.effectiveDate > today();
+          ctx.notify(result.summary?.sheet?.error ? '客戶價格已更新，但價格總表寫入失敗：' + result.summary.sheet.error : (scheduled ? '已排程正式報價，將於 ' + data.effectiveDate + ' 生效' : '正式報價已寫入'));
           if (ctx.onSaved) ctx.onSaved();
         });
       } catch (err) { ctx.notify(err.message || '無法產生差異預覽'); }

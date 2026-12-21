@@ -2,7 +2,7 @@ import {AppError} from './domain.mjs';
 import {sendJson} from './http-send.mjs';
 import {appendPriceSheetRows, loadBillingCatalog, priceSheetId} from './billing-prices.mjs';
 import {
-  QuotationStore, applyOfficialQuote, emptyPayload, normalizePayload, previewApply, validateQuotationInput,
+  QuotationStore, applyOfficialQuote, decorateQuotations, emptyPayload, normalizePayload, previewApply, validateQuotationInput,
 } from './quotations.mjs';
 
 const send = (req, res, status, body) => sendJson(res, status, body, req);
@@ -52,7 +52,8 @@ export async function handleQuotations(req, res, {
   const writeSheet = billing?.appendRows || ((rows) => appendPriceSheetRows({spreadsheetId: priceSheetId(), rows}));
 
   if (listMatch && method === 'GET') {
-    return send(req, res, 200, {quotations: await quotations.list(org.id), categories: ['房務', '餐廳', '制服', '客衣', '其他']}), true;
+    const listed = decorateQuotations(await quotations.list(org.id));
+    return send(req, res, 200, {...listed, categories: ['房務', '餐廳', '制服', '客衣', '其他']}), true;
   }
   if (listMatch && method === 'POST') {
     const body = await readJson(req);

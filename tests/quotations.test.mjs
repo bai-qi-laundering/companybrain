@@ -6,7 +6,10 @@ import {fileURLToPath} from 'node:url';
 import {Store} from '../backend/store.mjs';
 import {createHandler} from '../backend/app.mjs';
 import {openPglite} from '../scripts/pglite-pool.mjs';
-import {QuotationStore, mergeOrgPrices, previewApply, importQuotations, quotedPrice} from '../backend/quotations.mjs';
+import {
+  QuotationStore, mergeOrgPrices, previewApply, importQuotations, quotedPrice,
+  DEFAULT_TERMS, classifyOfficialQuotes, decorateQuotations, resolveOrgPrices, taipeiToday, normalizePayload,
+} from '../backend/quotations.mjs';
 import {
   catalogPrice, formatPriceSheetAppendRow, sheetPricesFromRows, appendPriceSheetRows,
 } from '../backend/billing-prices.mjs';
@@ -187,7 +190,8 @@ test('official apply partially updates org prices and preserves unlisted items a
     });
     assert.equal(applied.status, 200, await applied.clone().text());
     const org = (await ctx.store.read()).organizations.find((o) => o.id === 'hotel1');
-    assert.deepEqual(org.prices.find((p) => p[0] === '浴巾'), ['浴巾', 9.5, '2026-06-01']);
+    assert.deepEqual(org.prices.find((p) => p[0] === '浴巾' && p[2] === '2026-06-01'), ['浴巾', 9.5, '2026-06-01']);
+    assert.deepEqual(org.prices.find((p) => p[0] === '浴巾' && p[2] === '2026-01-01'), ['浴巾', 8, '2026-01-01']);
     assert.deepEqual(org.prices.find((p) => p[0] === '枕套'), ['枕套', 6, '2026-01-01']);
     assert.deepEqual(org.prices.find((p) => p[0] === '桌巾'), ['桌巾', 20, '2025-06-01']);
     assert.equal(org.priceNotes, '浴巾 尺寸說明 70x140');
@@ -285,6 +289,8 @@ test('mergeOrgPrices keeps size notes and import dry-run writes nothing', async 
   const merged = mergeOrgPrices(hotel, [{name: '浴巾', price: 9}], '2026-06-01');
   assert.equal(merged.priceNotes, hotel.priceNotes);
   assert.equal(merged.prices.find((p) => p[0] === '枕套')[1], 6);
+  assert.deepEqual(merged.prices.find((p) => p[0] === '浴巾' && p[2] === '2026-01-01'), ['浴巾', 8, '2026-01-01']);
+  assert.deepEqual(merged.prices.find((p) => p[0] === '浴巾' && p[2] === '2026-06-01'), ['浴巾', 9, '2026-06-01']);
 
   const {db, pool} = openPglite();
   const store = new Store(pool);
@@ -331,6 +337,151 @@ test('preview-apply is read-only and official quotes require an effective date',
       category: '房務', effectiveDate: '2026-06-01', payload: payload([{name: '浴巾', price: 9}]),
     });
     assert.equal(unsaved.status, 200);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('official quotes with different effective dates coexist and same date still supersedes', async () => {
+  const ctx = await start();
+  try {
+    const make = async (note, effectiveDate) => (await (await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', title: '房務', versionNote: note, effectiveDate,
+      payload: payload([{name: '浴巾', unit: '件', price: 11}]),
+    })).json()).quotation;
+    const current = await make('現行合約', '2025-01-01');
+    const next = await make('下期合約', '2027-01-01');
+    for (const q of [current, next]) {
+      const applied = await ctx.api('/api/organizations/hotel1/quotations/' + q.id + '/apply', 'POST', {
+        confirm: true, hotelName: '洲際', skipUnchanged: true,
+      });
+      assert.equal(applied.status, 200, await applied.clone().text());
+    }
+    let list = (await (await ctx.api('/api/organizations/hotel1/quotations')).json()).quotations;
+    assert.equal(list.find((q) => q.id === current.id).isOfficial, true);
+    assert.equal(list.find((q) => q.id === next.id).isOfficial, true);
+    const replacement = await make('同日新版', '2027-01-01');
+    const replaced = await ctx.api('/api/organizations/hotel1/quotations/' + replacement.id + '/apply', 'POST', {
+      confirm: true, hotelName: '洲際',
+    });
+    assert.equal(replaced.status, 200, await replaced.clone().text());
+    list = (await (await ctx.api('/api/organizations/hotel1/quotations')).json()).quotations;
+    assert.equal(list.find((q) => q.id === current.id).isOfficial, true);
+    assert.equal(list.find((q) => q.id === next.id).isOfficial, false);
+    assert.ok(list.find((q) => q.id === next.id).supersededAt);
+    assert.equal(list.find((q) => q.id === replacement.id).isOfficial, true);
+    const org = (await ctx.store.read()).organizations.find((o) => o.id === 'hotel1');
+    assert.deepEqual(org.prices.find((p) => p[0] === '浴巾' && p[2] === '2026-01-01'), ['浴巾', 8, '2026-01-01']);
+    assert.deepEqual(org.prices.find((p) => p[0] === '浴巾' && p[2] === '2025-01-01'), ['浴巾', 11, '2025-01-01']);
+    assert.deepEqual(org.prices.find((p) => p[0] === '浴巾' && p[2] === '2027-01-01'), ['浴巾', 11, '2027-01-01']);
+    assert.equal(ctx.appended.some((row) => row[4] === '2027-01-01'), true);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('official quotes resolve active, scheduled and historical by Asia/Taipei date', async () => {
+  const today = taipeiToday();
+  const quotes = [
+    {id: 'old', category: '房務', isOfficial: true, effectiveDate: '2020-01-01'},
+    {id: 'now', category: '房務', isOfficial: true, effectiveDate: '2024-06-01'},
+    {id: 'next', category: '房務', isOfficial: true, effectiveDate: '2099-01-01'},
+    {id: 'food', category: '餐廳', isOfficial: true, effectiveDate: '2099-02-01'},
+    {id: 'draft', category: '房務', isOfficial: false, effectiveDate: '2024-06-01'},
+  ];
+  const classified = classifyOfficialQuotes(quotes, '2026-12-21');
+  assert.equal(classified.active.find((q) => q.category === '房務').id, 'now');
+  assert.equal(classified.scheduled.some((q) => q.id === 'next'), true);
+  assert.equal(classified.historical.some((q) => q.id === 'old'), true);
+  assert.equal(classified.statusById.now, 'active');
+  assert.equal(classified.statusById.next, 'scheduled');
+  assert.equal(classified.statusById.old, 'historical');
+  assert.equal(classified.statusById.food, 'scheduled');
+  const decorated = decorateQuotations(quotes, today);
+  assert.equal(decorated.today, today);
+  const prices = resolveOrgPrices([
+    ['浴巾', 8, '2026-01-01'],
+    ['浴巾', 9.5, '2027-01-01'],
+    ['枕套', 6, '2025-06-01'],
+  ], '2026-12-21');
+  assert.deepEqual(prices.active.find((p) => p[0] === '浴巾'), ['浴巾', 8, '2026-01-01']);
+  assert.deepEqual(prices.scheduled.find((p) => p[0] === '浴巾'), ['浴巾', 9.5, '2027-01-01']);
+  const switched = resolveOrgPrices([
+    ['浴巾', 8, '2026-01-01'],
+    ['浴巾', 9.5, '2027-01-01'],
+  ], '2027-01-01');
+  assert.deepEqual(switched.active.find((p) => p[0] === '浴巾'), ['浴巾', 9.5, '2027-01-01']);
+  assert.equal(switched.scheduled.length, 0);
+
+  const ctx = await start();
+  try {
+    const current = (await (await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', versionNote: '現行', effectiveDate: '2020-01-01',
+      payload: payload([{name: '浴巾', price: 8}]),
+    })).json()).quotation;
+    const future = (await (await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', versionNote: '預約', effectiveDate: '2099-01-01',
+      payload: payload([{name: '浴巾', price: 12}]),
+    })).json()).quotation;
+    await ctx.api('/api/organizations/hotel1/quotations/' + current.id + '/apply', 'POST', {confirm: true, hotelName: '洲際'});
+    await ctx.api('/api/organizations/hotel1/quotations/' + future.id + '/apply', 'POST', {confirm: true, hotelName: '洲際'});
+    const listed = await (await ctx.api('/api/organizations/hotel1/quotations')).json();
+    assert.equal(listed.today, today);
+    assert.equal(listed.quotations.find((q) => q.id === current.id).officialStatus, 'active');
+    assert.equal(listed.quotations.find((q) => q.id === future.id).officialStatus, 'scheduled');
+    assert.equal(listed.officialActive.some((q) => q.id === current.id), true);
+    assert.equal(listed.officialScheduled.some((q) => q.id === future.id), true);
+    const org = (await ctx.store.read()).organizations.find((o) => o.id === 'hotel1');
+    const resolved = resolveOrgPrices(org.prices, today);
+    assert.equal(resolved.active.find((p) => p[0] === '浴巾')[1], 8);
+    assert.equal(resolved.scheduled.find((p) => p[0] === '浴巾' && p[2] === '2099-01-01')[1], 12);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('multiline terms, default template, textarea and TERMS header stay intact', async () => {
+  const pasted = '第一行\n　　第二行縮排\n第三行  半形空白';
+  const normalized = normalizePayload({header: {note: pasted, companyName: '洲際', quoteDate: '2026-03-01'}});
+  assert.equal(normalized.header.note, pasted);
+  assert.equal(normalizePayload({header: {note: '', companyName: '洲際'}}).header.note, DEFAULT_TERMS);
+  assert.match(DEFAULT_TERMS, /※報價有效期限：本報價單自報價日起 30天內有效/);
+  assert.match(DEFAULT_TERMS, /　　　　　　　　2\.次月31日前以匯款或支票付款。/);
+  assert.equal(DEFAULT_TERMS.includes('\n'), true);
+
+  const ctx = await start();
+  try {
+    const created = await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', versionNote: '條款',
+      payload: {header: {companyName: '洲際', quoteDate: '2026-03-01', note: pasted}, sections: [{department: '房務', items: []}]},
+    });
+    assert.equal(created.status, 200);
+    const quote = (await created.json()).quotation;
+    assert.equal(quote.payload.header.note, pasted);
+    const blank = await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '餐廳', versionNote: '公版',
+      payload: {header: {companyName: '洲際', quoteDate: '2026-03-01', note: ''}, sections: [{department: '餐廳', items: []}]},
+    });
+    assert.equal((await blank.json()).quotation.payload.header.note, DEFAULT_TERMS);
+    const app = await (await ctx.api('/quotation-app.js')).text();
+    const css = await (await ctx.api('/quotation.css')).text();
+    assert.match(app, /<textarea name="headerNote" rows="8">/);
+    assert.match(app, /套用公版條款/);
+    assert.match(app, /交易條款與備註  TERMS &amp; CONDITIONS/);
+    assert.match(app, /white-space:pre-wrap|q-terms-text/);
+    assert.match(app, /已排程正式/);
+    assert.match(app, /歷史正式/);
+    assert.match(app, /DEFAULT_TERMS/);
+    assert.match(css, /\.q-terms-text\{[^}]*white-space:pre-wrap/);
+    assert.match(css, /word-break:break-word/);
+    assert.match(css, /line-height:1\.65/);
+    assert.match(css, /\.q-terms-head\{/);
+    const html = await (await ctx.api('/')).text();
+    assert.match(html, /已排程價格/);
+    assert.match(html, /resolveOrgPriceRows/);
   } finally {
     ctx.server.close();
     await ctx.db.close();
