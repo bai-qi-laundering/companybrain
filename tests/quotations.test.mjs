@@ -534,7 +534,9 @@ test('column visibility checkboxes persist and paper title stays clean', async (
     assert.match(app, /客戶正式版（出 PDF）/);
     assert.doesNotMatch(app, /q-mode/);
     assert.doesNotMatch(app, /<div class="q-mode">/);
-    assert.match(app, /<div class="q-title"><div class="zh">報 價 單<\/div><div class="en">QUOTATION<\/div><\/div>/);
+    assert.match(app, /<div class="q-header">[\s\S]*<div class="q-brand">[\s\S]*<div class="q-title"><div class="zh">報 價 單<\/div><div class="en">QUOTATION<\/div><\/div>/);
+    assert.match(css, /\.q-header\{display:flex;justify-content:space-between;align-items:center/);
+    assert.match(css, /@media print\{[\s\S]*\.q-header\{display:flex;justify-content:space-between;align-items:center\}/);
     assert.match(css, /\.q-terms\{[^}]*align-items:center/);
     assert.match(css, /\.q-terms img\{width:116px;height:116px/);
     assert.match(css, /@media print\{[\s\S]*\.q-terms img\{width:116px;height:116px\}/);

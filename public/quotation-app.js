@@ -221,9 +221,12 @@
     }).join('');
     const count = sections.reduce((a, s) => a + (s.items || []).filter((i) => i.name).length, 0);
     return `<article class="q-paper${wide || previewMode === 'internal' ? ' internal' : ''}" id="quotation-paper">
-      <div class="q-header">${assets.logo ? `<img class="logo" alt="百麒國際股份有限公司" src="${assets.logo}">` : ''}
-        <div class="q-meta"><div>百麒國際股份有限公司</div><div>統一編號：96842769 ｜ 電話：(07) 375-6936</div><div>高雄市仁武區八德西路81巷63號</div></div></div>
-      <div class="q-title"><div class="zh">報 價 單</div><div class="en">QUOTATION</div></div>
+      <div class="q-header">
+        <div class="q-brand">${assets.logo ? `<img class="logo" alt="百麒國際股份有限公司" src="${assets.logo}">` : ''}
+          <div class="q-meta"><div>百麒國際股份有限公司</div><div>統一編號：96842769 ｜ 電話：(07) 375-6936</div><div>高雄市仁武區八德西路81巷63號</div></div>
+        </div>
+        <div class="q-title"><div class="zh">報 價 單</div><div class="en">QUOTATION</div></div>
+      </div>
       <div class="q-info">
         <table><caption>客戶資料</caption>
           <tr><th>客戶名稱</th><td>${esc(header.companyName)}</td></tr>
