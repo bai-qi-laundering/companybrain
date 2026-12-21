@@ -220,7 +220,8 @@
       return `<div class="q-section-title">${esc(sec.department)}</div><table class="qtable"><thead><tr>${head}</tr></thead><tbody>${rows || `<tr><td colspan="${Math.max(cols.length, 1)}">尚未加入品項</td></tr>`}</tbody></table>`;
     }).join('');
     const count = sections.reduce((a, s) => a + (s.items || []).filter((i) => i.name).length, 0);
-    return `<article class="q-paper${wide || previewMode === 'internal' ? ' internal' : ''}" id="quotation-paper">
+    return `<article class="q-sheet q-paper${wide || previewMode === 'internal' ? ' internal' : ''}" id="quotation-paper">
+      <div class="q-sheet-main">
       <div class="q-header">
         <div class="q-brand">${assets.logo ? `<img class="logo" alt="百麒國際股份有限公司" src="${assets.logo}">` : ''}
           <div class="q-meta"><div>百麒國際股份有限公司</div><div>統一編號：96842769 ｜ 電話：(07) 375-6936</div><div>高雄市仁武區八德西路81巷63號</div></div>
@@ -246,6 +247,19 @@
       <div class="q-terms-block">
         <div class="q-terms-head">交易條款與備註  TERMS &amp; CONDITIONS</div>
         <div class="q-terms"><div class="q-terms-text">${esc(termsText(header.note))}</div>${assets.qr ? `<img alt="聯絡 QR" src="${assets.qr}">` : ''}</div>
+      </div>
+      </div>
+      <div class="q-signs">
+        <div class="q-sign">
+          <div class="q-sign-head">客戶確認回簽  CLIENT APPROVAL</div>
+          <div class="q-sign-body"><div class="q-sign-line">授權簽名 / 公司大小章：________________</div></div>
+          <div class="q-sign-foot left">確認日期：　　　年　　月　　日</div>
+        </div>
+        <div class="q-sign">
+          <div class="q-sign-head">報價單位簽章  ISSUED BY</div>
+          <div class="q-sign-body"><div class="q-sign-line">業務經辦 / 主管核准：________________</div></div>
+          <div class="q-sign-foot center">公司印鑑 / 報價專用章</div>
+        </div>
       </div>
     </article>`;
   }
@@ -317,8 +331,10 @@
         <button type="button" class="primary" data-save>儲存版本</button>
         <button type="button" data-dup ${quote.id ? '' : 'disabled'}>複製成新版本</button>
         <button type="button" data-official ${quote.id ? '' : 'disabled'}>確認正式報價</button>
-        <button type="button" data-print>列印 / PDF</button>
-        <button type="button" data-png>複製 / 下載高清圖片</button>
+        <button type="button" data-pdf>匯出 PDF</button>
+        <button type="button" data-xlsx>匯出 Excel</button>
+        <button type="button" data-png>下載圖片 (PNG)</button>
+        <button type="button" data-print>列印</button>
         <button type="button" data-export-json>匯出 JSON 備份</button>
         <button type="button" data-import-json>匯入 JSON</button>
         <input type="file" accept=".json,application/json" data-json-file hidden>
@@ -351,14 +367,22 @@
     const paper = root.querySelector('#quotation-paper');
     if (!stage || !wrap || !paper) return;
     wrap.style.transform = 'none';
-    wrap.style.width = '';
+    wrap.style.width = '794px';
     wrap.style.height = '';
-    paper.style.zoom = String(FONT_SCALES[fontLevel] || 1);
+    paper.style.zoom = '1';
+    paper.style.width = '794px';
+    paper.style.minWidth = '794px';
+    paper.style.maxWidth = '794px';
+    paper.style.fontSize = '';
+    const fontScale = FONT_SCALES[fontLevel] || 1;
+    paper.style.setProperty('--q-font-scale', String(fontScale));
+    paper.dataset.font = fontLevel;
     const avail = Math.max(240, stage.clientWidth - 8);
-    const fit = Math.min(1, Math.max(0.72, avail / Math.max(paper.offsetWidth, 1)));
+    const fit = Math.min(1, avail / 794);
     const scale = previewZoom === 'fit' ? fit : Number(previewZoom);
+    wrap.style.transformOrigin = 'top left';
     wrap.style.transform = `scale(${scale})`;
-    wrap.style.width = paper.offsetWidth + 'px';
+    wrap.style.width = (794 * scale) + 'px';
     wrap.style.height = (paper.offsetHeight * scale) + 'px';
   }
 
@@ -473,6 +497,98 @@
     a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function exportBasename(quote) {
+    const header = quote?.payload?.header || {};
+    const client = String(header.companyName || ctx.orgName || '報價單').replace(/[\\/:*?"<>|]/g, '_').trim() || '報價單';
+    const date = String(header.quoteDate || today()).replace(/[\\/:*?"<>|]/g, '_');
+    return `${client}_報價單_${date}`;
+  }
+
+  function resetPaperCapture(root) {
+    const layout = root.querySelector('.quotation-layout');
+    const wrap = root.querySelector('.quotation-paper-wrap');
+    const stage = root.querySelector('.quotation-paper-stage');
+    const scale = root.querySelector('.quotation-paper-scale');
+    const paper = document.getElementById('quotation-paper');
+    if (layout) layout.dataset.pane = 'preview';
+    if (wrap) { wrap.style.display = 'block'; wrap.style.visibility = 'visible'; }
+    if (stage) { stage.style.overflow = 'visible'; stage.style.maxWidth = 'none'; }
+    if (scale) { scale.style.transform = 'none'; scale.style.width = '794px'; scale.style.height = ''; }
+    if (paper) {
+      paper.style.zoom = '1';
+      paper.style.width = '794px';
+      paper.style.minWidth = '794px';
+      paper.style.maxWidth = '794px';
+      paper.style.visibility = 'visible';
+      paper.style.display = 'flex';
+    }
+    return paper;
+  }
+
+  async function capturePaper(root, scale) {
+    if (!window.html2canvas) throw new Error('圖片元件尚未載入');
+    const paper = resetPaperCapture(root);
+    if (!paper || paper.offsetWidth < 100 || paper.offsetHeight < 100) throw new Error('報價單預覽尚未完成，請稍後再匯出');
+    return window.html2canvas(paper, {
+      scale,
+      backgroundColor: '#ffffff',
+      useCORS: true,
+      scrollX: 0,
+      scrollY: 0,
+      onclone(doc) {
+        const cloned = doc.getElementById('quotation-paper');
+        const layout = doc.querySelector('.quotation-layout');
+        if (layout) layout.dataset.pane = 'preview';
+        doc.querySelectorAll('.quotation-paper-wrap, .quotation-paper-stage, .quotation-paper-scale').forEach((el) => {
+          el.style.display = 'block';
+          el.style.visibility = 'visible';
+          el.style.transform = 'none';
+          el.style.overflow = 'visible';
+          el.style.width = '794px';
+          el.style.height = 'auto';
+        });
+        if (cloned) {
+          cloned.style.display = 'flex';
+          cloned.style.visibility = 'visible';
+          cloned.style.width = '794px';
+          cloned.style.zoom = '1';
+        }
+      },
+    });
+  }
+
+  function jsPdfCtor() {
+    return window.jspdf?.jsPDF || window.jsPDF || null;
+  }
+
+  async function canvasToA4Pdf(canvas, filename) {
+    const JsPDF = jsPdfCtor();
+    if (!JsPDF) throw new Error('PDF 元件尚未載入');
+    if (!canvas || canvas.width < 100 || canvas.height < 100) throw new Error('報價單畫面擷取失敗');
+    const pdf = new JsPDF({orientation: 'portrait', unit: 'pt', format: 'a4', compress: true});
+    const pageW = 595.28;
+    const pageH = 841.89;
+    const pxPerPt = canvas.width / pageW;
+    const pagePx = Math.max(1, Math.floor(pageH * pxPerPt));
+    let y = 0;
+    let page = 0;
+    while (y < canvas.height - 1) {
+      const sliceH = Math.min(pagePx, canvas.height - y);
+      const slice = document.createElement('canvas');
+      slice.width = canvas.width;
+      slice.height = sliceH;
+      const ctx2d = slice.getContext('2d');
+      ctx2d.fillStyle = '#ffffff';
+      ctx2d.fillRect(0, 0, slice.width, slice.height);
+      ctx2d.drawImage(canvas, 0, y, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+      if (page) pdf.addPage('a4', 'portrait');
+      pdf.addImage(slice.toDataURL('image/jpeg', 0.93), 'JPEG', 0, 0, pageW, sliceH / pxPerPt);
+      y += sliceH;
+      page += 1;
+    }
+    pdf.save(filename);
   }
 
   function quoteFromImport(data) {
@@ -672,18 +788,54 @@
       refreshPaper(root);
       window.print();
     });
+    root.querySelector('[data-pdf]')?.addEventListener('click', async () => {
+      try {
+        if (!jsPdfCtor()) throw new Error('PDF 元件尚未載入');
+        syncCurrent(root);
+        refreshPaper(root);
+        const canvas = await capturePaper(root, 2);
+        applyPreviewChrome(root);
+        await canvasToA4Pdf(canvas, exportBasename(current) + '.pdf');
+        ctx.notify('已下載 A4 直式 PDF。');
+      } catch (err) {
+        applyPreviewChrome(root);
+        ctx.notify(err.message || '匯出 PDF 失敗');
+      }
+    });
+    root.querySelector('[data-xlsx]')?.addEventListener('click', async () => {
+      try {
+        syncCurrent(root);
+        const payload = {
+          category: current.category,
+          title: current.title,
+          versionNote: current.versionNote,
+          effectiveDate: current.effectiveDate,
+          orgName: ctx.orgName,
+          columns: visibleCols(),
+          payload: current.payload,
+        };
+        const headers = {'Content-Type': 'application/json'};
+        if (ctx.csrf) headers['X-CSRF-Token'] = ctx.csrf;
+        const res = await fetch('/api/quotations/export-xlsx', {
+          method: 'POST', credentials: 'same-origin', headers, body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          let message = '匯出 Excel 失敗';
+          try { message = (await res.json()).error || message; } catch {}
+          throw new Error(message);
+        }
+        const blob = await res.blob();
+        downloadBlob(blob, exportBasename(current) + '.xlsx');
+        ctx.notify('已下載 Excel 報價單。');
+      } catch (err) { ctx.notify(err.message || '匯出 Excel 失敗'); }
+    });
     root.querySelector('[data-png]')?.addEventListener('click', async () => {
       try {
-        if (!window.html2canvas) throw new Error('圖片元件尚未載入');
         syncCurrent(root);
-        const wrap = root.querySelector('.quotation-paper-scale');
-        const paper = document.getElementById('quotation-paper');
-        if (wrap) { wrap.style.transform = 'none'; wrap.style.width = ''; wrap.style.height = ''; }
-        if (paper) paper.style.zoom = '1';
-        const canvas = await window.html2canvas(paper, {scale: 3, backgroundColor: '#ffffff', useCORS: true});
+        const canvas = await capturePaper(root, 3);
         applyPreviewChrome(root);
         const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-        const filename = (ctx.orgName || '報價單') + '_報價單.png';
+        const filename = exportBasename(current) + '.png';
         try {
           await navigator.clipboard.write([new ClipboardItem({'image/png': blob})]);
           ctx.notify('已複製高清報價單圖片，可貼到 LINE。');
@@ -691,7 +843,7 @@
           downloadBlob(blob, filename);
           ctx.notify('無法寫入剪貼簿，已改為下載高清圖片。');
         }
-      } catch (err) { ctx.notify(err.message || '匯出圖片失敗，可改用列印 / PDF'); }
+      } catch (err) { ctx.notify(err.message || '匯出圖片失敗，可改用匯出 PDF'); }
     });
     root.querySelector('[data-export-json]')?.addEventListener('click', () => {
       syncCurrent(root);
@@ -791,8 +943,8 @@
         window.addEventListener('beforeprint', () => {
           const wrap = root.querySelector('.quotation-paper-scale');
           const paper = root.querySelector('#quotation-paper');
-          if (wrap) { wrap.style.transform = 'none'; wrap.style.width = ''; wrap.style.height = ''; }
-          if (paper) paper.style.zoom = '1';
+          if (wrap) { wrap.style.transform = 'none'; wrap.style.width = '794px'; wrap.style.height = ''; }
+          if (paper) { paper.style.zoom = '1'; paper.style.width = '794px'; }
         });
         window.addEventListener('afterprint', () => applyPreviewChrome(root));
       } catch (err) {

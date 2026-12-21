@@ -25,9 +25,9 @@ FILES = ("backend/garment-notify.mjs", "backend/app.mjs", "backend/assistant.mjs
          "backend/inbox.mjs", "backend/inbox-routes.mjs", "backend/inbox-resign.mjs", "backend/directory-migrate.mjs", "backend/finance-excel/sheet_values.py",
          "backend/equipment-client.mjs", "backend/equipment-repairs.mjs", "backend/equipment-routes.mjs",
          "backend/hr-store.mjs", "backend/hr-routes.mjs", "backend/hr-salary-import.mjs",
-         "backend/quotations.mjs", "backend/quotation-routes.mjs", "backend/billing-prices.mjs", "scripts/import-quotations.mjs",
+         "backend/quotations.mjs", "backend/quotation-routes.mjs", "backend/quotation-xlsx.mjs", "backend/billing-prices.mjs", "scripts/import-quotations.mjs",
          "public/hr-app.js", "public/hr.css", "public/finance-app.js", "public/inbox-app.js", "public/repairs-app.js",
-         "public/quotation-app.js", "public/quotation.css", "public/quotation-assets.js", "public/html2canvas.min.js",
+         "public/quotation-app.js", "public/quotation.css", "public/quotation-assets.js", "public/html2canvas.min.js", "public/jspdf.umd.min.js",
          "backend/package.json", "backend/package-lock.json",
          "backend/Dockerfile", "index.html")
 OVERRIDE = ROOT / "compose.autodeploy.yaml"

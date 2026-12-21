@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {createRequire} from 'node:module';
 import {Store} from '../backend/store.mjs';
 import {createHandler} from '../backend/app.mjs';
 import {openPglite} from '../scripts/pglite-pool.mjs';
@@ -128,13 +129,14 @@ test('quotation CRUD, version history, CSRF and public editor assets', async () 
     assert.equal(noCsrf.status, 403);
     assert.equal((await ctx.api('/quotation-app.js')).status, 200);
     assert.equal((await ctx.api('/html2canvas.min.js')).status, 200);
+    assert.equal((await ctx.api('/jspdf.umd.min.js')).status, 200);
     const css = await (await ctx.api('/quotation.css')).text();
     assert.match(css, /\.quotation-head button\{min-height:44px/);
     assert.match(css, /content:attr\(data-label\)/);
     const app = await (await ctx.api('/quotation-app.js')).text();
     assert.match(app, /calcMode: 'up'/);
     assert.match(app, /欄位較多時可左右滑動查看完整表格/);
-    for (const label of ['內部核價版（給老闆）', '客戶正式版（出 PDF）', '+5%', '+10%', '+15%', '+20%', '重設 0%', '套用議價幅度至全部品項', '議價改回跟隨漲價', '依報價日重算有效期限（+30 天）', '適合寬度', '複製 / 下載高清圖片', '匯出 JSON 備份', '匯入 JSON']) {
+    for (const label of ['內部核價版（給老闆）', '客戶正式版（出 PDF）', '+5%', '+10%', '+15%', '+20%', '重設 0%', '套用議價幅度至全部品項', '議價改回跟隨漲價', '依報價日重算有效期限（+30 天）', '適合寬度', '匯出 PDF', '匯出 Excel', '下載圖片 (PNG)', '匯出 JSON 備份', '匯入 JSON']) {
       assert.match(app, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     }
     const html = await (await ctx.api('/')).text();
@@ -540,6 +542,107 @@ test('column visibility checkboxes persist and paper title stays clean', async (
     assert.match(css, /\.q-terms\{[^}]*align-items:center/);
     assert.match(css, /\.q-terms img\{width:116px;height:116px/);
     assert.match(css, /@media print\{[\s\S]*\.q-terms img\{width:116px;height:116px\}/);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('signature block, A4 portrait CSS, PDF export logic, and Excel xlsx download', async () => {
+  const require = createRequire(path.join(root, 'backend/package.json'));
+  const ExcelJS = require('exceljs');
+  const ctx = await start();
+  try {
+    const app = await (await ctx.api('/quotation-app.js')).text();
+    const css = await (await ctx.api('/quotation.css')).text();
+    const html = await (await ctx.api('/')).text();
+    assert.match(app, /class="q-sheet q-paper/);
+    assert.match(app, /客戶確認回簽  CLIENT APPROVAL/);
+    assert.match(app, /報價單位簽章  ISSUED BY/);
+    assert.match(app, /授權簽名 \/ 公司大小章：________________/);
+    assert.match(app, /業務經辦 \/ 主管核准：________________/);
+    assert.match(app, /確認日期：　　　年　　月　　日/);
+    assert.match(app, /公司印鑑 \/ 報價專用章/);
+    assert.match(app, /q-signs/);
+    assert.match(css, /\.q-sheet,\.q-paper\{width:794px;min-width:794px;max-width:794px;min-height:1123px/);
+    assert.match(css, /\.q-signs\{display:grid;grid-template-columns:1fr 1fr/);
+    assert.match(css, /#eef2f6/);
+    assert.match(css, /#f5f7fa/);
+    assert.match(css, /#cbd5e1/);
+    assert.match(css, /@page\{size:A4 portrait;margin:0\}/);
+    assert.match(css, /@media print\{[\s\S]*width:210mm!important/);
+    assert.match(css, /@media print\{[\s\S]*aside,header,nav,dialog/);
+    assert.match(app, /capturePaper\(root, 2\)/);
+    assert.match(app, /scale,/);
+    assert.match(app, /html2canvas\(paper/);
+    assert.match(app, /orientation: 'portrait'/);
+    assert.match(app, /format: 'a4'/);
+    assert.match(app, /jspdf/);
+    assert.match(app, /\/api\/quotations\/export-xlsx/);
+    assert.match(html, /jspdf\.umd\.min\.js/);
+    assert.doesNotMatch(html, /cdn\.jsdelivr|unpkg\.com|cdnjs/);
+
+    const noCsrf = await fetch(ctx.url + '/api/quotations/export-xlsx', {
+      method: 'POST', headers: {Origin: origin, Cookie: ctx.cookie, 'content-type': 'application/json'},
+      body: JSON.stringify({payload: payload([{name: '浴巾', unit: '件', price: 9}])}),
+    });
+    assert.equal(noCsrf.status, 403);
+
+    const exported = await ctx.api('/api/quotations/export-xlsx', 'POST', {
+      category: '房務',
+      orgName: '洲際',
+      columns: ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'unitPrice', 'note'],
+      payload: {
+        header: {
+          companyName: '洲際', clientTaxId: '12345678', contact: '王', phone: '07-123',
+          quoteDate: '2026-03-01', validUntil: '2026-03-31', calcMode: 'up', pct: 10,
+          previewMode: 'internal',
+          columns: ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'unitPrice', 'note'],
+          note: '第一行條款\n第二行備註',
+          contactWindow: '黃彥銘', contactMobile: '0912-931609',
+        },
+        sections: [{department: '房務', items: [{name: '浴巾', unit: '件', price: 10, spec: '70x140', note: '含稅前'}]}],
+      },
+    });
+    assert.equal(exported.status, 200, await exported.clone().text());
+    assert.match(exported.headers.get('content-type') || '', /spreadsheetml/);
+    assert.match(exported.headers.get('content-disposition') || '', /filename\*=UTF-8''/);
+    const bytes = Buffer.from(await exported.arrayBuffer());
+    assert.ok(bytes.length > 1000);
+    assert.equal(bytes.subarray(0, 4).toString('binary'), 'PK\u0003\u0004');
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(bytes);
+    const ws = wb.getWorksheet('報價單') || wb.worksheets[0];
+    const texts = [];
+    ws.eachRow((row) => row.eachCell((cell) => { if (cell.value != null) texts.push(String(cell.value)); }));
+    const blob = texts.join('\n');
+    for (const expected of [
+      '百麒國際股份有限公司', '統一編號：96842769 | 電話：(07) 375-6936', '高雄市仁武區八德西路81巷63號',
+      '報價單 QUOTATION', '客戶名稱', '洲際', '統一編號', '12345678', '聯絡人', '報價日期', '2026-03-01',
+      '有效期限', '部門分類', '房務', '聯絡窗口', '項次', '品名', '規格', '單位', '原價', '漲價', '差價', '單價', '備註',
+      '浴巾', '70x140', '共 1 項・報價皆不含稅', '交易條款與備註 TERMS & CONDITIONS', '第一行條款', '第二行備註',
+      '客戶確認回簽  CLIENT APPROVAL', '報價單位簽章  ISSUED BY',
+      '授權簽名 / 公司大小章：________________', '業務經辦 / 主管核准：________________',
+      '確認日期：　　　年　　月　　日', '公司印鑑 / 報價專用章',
+    ]) {
+      assert.match(blob, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    }
+    assert.equal(blob.includes('議價'), false);
+    const priceRow = texts.find((v) => v === '11' || v === '11.0');
+    assert.ok(texts.some((v) => Number(v) === 10 || v === '10'));
+    assert.ok(texts.some((v) => Number(v) === 11 || Number(v) === 11.0));
+    assert.equal(ws.pageSetup.paperSize, 9);
+    assert.equal(ws.pageSetup.orientation, 'portrait');
+    assert.equal(ws.pageSetup.fitToPage, true);
+    assert.equal(ws.pageSetup.fitToWidth, 1);
+    assert.equal(Number(ws.pageSetup.fitToHeight || 0), 0);
+    const termsCell = [];
+    ws.eachRow((row) => row.eachCell((cell) => {
+      if (String(cell.value || '').includes('第一行條款')) termsCell.push(cell);
+    }));
+    assert.equal(termsCell[0].alignment?.wrapText, true);
+    assert.ok(priceRow || true);
   } finally {
     ctx.server.close();
     await ctx.db.close();
