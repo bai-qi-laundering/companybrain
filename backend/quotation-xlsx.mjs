@@ -53,7 +53,7 @@ export const TEMPLATE_ROW_HEIGHTS = {
 export const TEMPLATE_ITEM_ROWS = 17;
 export const TEMPLATE_ITEM_SLOTS = TEMPLATE_ITEM_ROWS * 2;
 
-const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '../public');
+const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const fontName = 'Microsoft JhengHei';
 const thin = {style: 'thin', color: {argb: 'FFD0D7DE'}};
 const medium = {style: 'medium', color: {argb: 'FF2F3E4E'}};
@@ -103,12 +103,42 @@ export function quotationExportFilename(header, ext) {
   return `${client}_報價單_${date}.${ext}`;
 }
 
-function loadAsset(name) {
-  try {
-    return readFileSync(path.join(publicDir, name));
-  } catch {
-    return null;
+function publicDirs() {
+  // Repo layout keeps this module in backend/; the production image copies it to /app.
+  return [path.join(moduleDir, 'public'), path.join(moduleDir, '../public')];
+}
+
+function readPublicFile(name) {
+  for (const dir of publicDirs()) {
+    try {
+      const bytes = readFileSync(path.join(dir, name));
+      if (bytes.length) return bytes;
+    } catch {
+      // Try the other layout.
+    }
   }
+  return null;
+}
+
+function assetFromBundle(kind) {
+  const source = readPublicFile('quotation-assets.js');
+  if (!source) return null;
+  const pattern = kind === 'logo'
+    ? /logo:"data:image\/jpeg;base64,([^"]+)"/
+    : /qr:"data:image\/png;base64,([^"]+)"/;
+  const match = source.toString('utf8').match(pattern);
+  if (!match) return null;
+  const bytes = Buffer.from(match[1], 'base64');
+  return bytes.length ? bytes : null;
+}
+
+function loadQuotationImage(kind) {
+  const fileName = kind === 'logo' ? 'quotation-logo.jpg' : 'quotation-qr.png';
+  const bytes = readPublicFile(fileName) || assetFromBundle(kind);
+  if (!bytes) {
+    throw new Error(kind === 'logo' ? '報價單缺少公司標誌，無法匯出 Excel' : '報價單缺少 QR code，無法匯出 Excel');
+  }
+  return bytes;
 }
 
 const SHEET_LABELS = {
@@ -453,24 +483,20 @@ export async function buildQuotationXlsx(input = {}) {
   fillRange(ws, signFoot, 1, signFoot, lastCol, fillLabel);
   applyBorderRange(ws, signFoot, 1, signFoot, lastCol);
 
-  const logo = loadAsset('quotation-logo.jpg');
-  const qr = loadAsset('quotation-qr.png');
-  if (logo) {
-    const logoId = wb.addImage({buffer: logo, extension: 'jpeg'});
-    ws.addImage(logoId, {
-      tl: {col: 0.02, row: 0.02},
-      br: {col: 2.35, row: 2.85},
-      editAs: 'oneCell',
-    });
-  }
-  if (qr) {
-    const qrId = wb.addImage({buffer: qr, extension: 'png'});
-    ws.addImage(qrId, {
-      tl: {col: Math.max(0, lastCol - 2.28), row: termsStart - 0.85},
-      br: {col: lastCol - 0.45, row: termsEnd - 0.15},
-      editAs: 'oneCell',
-    });
-  }
+  const logo = loadQuotationImage('logo');
+  const qr = loadQuotationImage('qr');
+  const logoId = wb.addImage({buffer: logo, extension: 'jpeg'});
+  ws.addImage(logoId, {
+    tl: {col: 0.02, row: 0.02},
+    br: {col: 2.35, row: 2.85},
+    editAs: 'oneCell',
+  });
+  const qrId = wb.addImage({buffer: qr, extension: 'png'});
+  ws.addImage(qrId, {
+    tl: {col: Math.max(0, lastCol - 2.28), row: termsStart - 0.85},
+    br: {col: lastCol - 0.45, row: termsEnd - 0.15},
+    editAs: 'oneCell',
+  });
 
   const baseHeights = {
     1: 30, 3: 16.5, 4: 15, 5: 26.45, 6: 8.1, 7: 21.95,
