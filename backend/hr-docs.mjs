@@ -17,6 +17,75 @@ export const SCAN_NAME = /^[A-Z0-9_-]+_.+_(身分證|存摺|駕照|履歷表)_\d
 
 const LABEL_TO_CAT = {身分證: 'identity', 存摺: 'bank', 駕照: 'license', 履歷表: 'resume'};
 
+let documentJob = null;
+
+export function currentDocumentJob() {
+  return documentJob;
+}
+
+export function beginDocumentJob(kind) {
+  if (documentJob) throw new AppError(409, '正在掃描或辨識文件，請稍候再試。');
+  documentJob = kind;
+}
+
+export function endDocumentJob() {
+  documentJob = null;
+}
+
+export async function withDocumentJob(kind, fn) {
+  beginDocumentJob(kind);
+  try {
+    return await fn();
+  } finally {
+    endDocumentJob();
+  }
+}
+
+function haystackOf(filename, relativePath) {
+  return `${relativePath || ''} ${filename || ''}`;
+}
+
+/** Match old filenames/paths to employees. Unique hits may be paired; ambiguous hits stay suggestions. */
+export function suggestEmployeesForDoc(filename, relativePath, employees = []) {
+  const hay = haystackOf(filename, relativePath);
+  const hayNorm = hay.replaceAll('_', ' ');
+  const idHitsRaw = [];
+  const hayUpper = hay.toUpperCase();
+  for (const e of employees) {
+    const id = String(e.id || '').trim();
+    if (!id) continue;
+    const needle = id.toUpperCase();
+    let from = 0;
+    let hit = false;
+    while (from <= hayUpper.length) {
+      const i = hayUpper.indexOf(needle, from);
+      if (i < 0) break;
+      const before = i === 0 ? '' : hayUpper[i - 1];
+      const after = hayUpper[i + needle.length] || '';
+      if ((!before || !/[A-Z0-9]/.test(before)) && (!after || !/[A-Z0-9]/.test(after))) { hit = true; break; }
+      from = i + 1;
+    }
+    if (hit) idHitsRaw.push(e);
+  }
+  const idHits = idHitsRaw.filter((e) => !idHitsRaw.some((o) => o.id !== e.id && String(o.id).toUpperCase().includes(String(e.id).toUpperCase()) && String(o.id).length > String(e.id).length));
+  const nameHitsRaw = employees.filter((e) => {
+    const name = String(e.name || '').trim();
+    return name.length >= 2 && (hay.includes(name) || hayNorm.includes(name));
+  });
+  const nameHits = nameHitsRaw.filter((e) => !nameHitsRaw.some((o) => o.id !== e.id && String(o.name || '').includes(e.name) && o.name !== e.name));
+  const suggestions = [];
+  const seen = new Set();
+  for (const hit of [...idHits, ...nameHits]) {
+    if (seen.has(hit.id)) continue;
+    seen.add(hit.id);
+    suggestions.push({employeeId: hit.id, name: hit.name});
+  }
+  let employeeId = null;
+  if (idHits.length === 1) employeeId = idHits[0].id;
+  else if (idHits.length === 0 && nameHits.length === 1) employeeId = nameHits[0].id;
+  return {employeeId, suggestions, ambiguous: !employeeId && suggestions.length > 1};
+}
+
 export function folderConfig() {
   return {
     identity: process.env.NAS_IDENTITY_PATH || '',
@@ -198,11 +267,25 @@ function categoriesForScan(categories, filename, relativePath, existing = []) {
   return [];
 }
 
-export async function scanFolders(hr, employees) {
+function existingDoc(existing, category, relativePath) {
+  return (existing || []).find((d) => d.category === category && d.relativePath === relativePath) || null;
+}
+
+export async function scanFolders(hr, employees, {lock = true} = {}) {
+  if (lock) return withDocumentJob('scan', () => scanFoldersBody(hr, employees));
+  return scanFoldersBody(hr, employees);
+}
+
+async function scanFoldersBody(hr, employees) {
   const found = [];
   const existing = (await hr.state()).documents || [];
+  const existingByKey = new Map(existing.map((d) => [d.category + ':' + d.relativePath, d]));
+  let paired = 0;
+  let suggested = 0;
+  let unmatched = 0;
+  let skipped = 0;
   for (const {root, categories} of folderGroups()) {
-    try { await access(root); } catch { continue; }
+    try { await access(root); } catch { skipped += 1; continue; }
     for (const category of categories) await hr.markDocumentsUnavailable(category);
     const files = await walk(root);
     for (const abs of files) {
@@ -211,25 +294,55 @@ export async function scanFolders(hr, employees) {
       const filename = path.basename(abs);
       const relativePath = path.relative(root, abs).split(path.sep).join('/');
       const cats = categoriesForScan(categories, filename, relativePath, existing);
-      if (!cats.length) continue;
+      if (!cats.length) { skipped += 1; continue; }
       const parsed = parseManaged(filename);
+      const guessed = suggestEmployeesForDoc(filename, relativePath, employees);
       let employeeId = null;
-      const suggestions = [];
-      if (parsed && employees.some((e) => e.id === parsed.employeeId)) employeeId = parsed.employeeId;
-      else if (parsed?.nameHint) {
+      let suggestions = guessed.suggestions;
+      if (parsed && employees.some((e) => e.id === parsed.employeeId)) {
+        employeeId = parsed.employeeId;
+        if (!suggestions.some((s) => s.employeeId === employeeId)) {
+          const emp = employees.find((e) => e.id === employeeId);
+          suggestions = [{employeeId, name: emp?.name || parsed.nameHint || employeeId}, ...suggestions];
+        }
+      } else if (parsed?.nameHint) {
         const hits = employees.filter((e) => e.name && (e.name === parsed.nameHint || parsed.nameHint.includes(e.name) || e.name.includes(parsed.nameHint)));
-        for (const h of hits) suggestions.push({employeeId: h.id, name: h.name});
+        const unique = hits.length === 1 ? hits[0] : null;
+        if (unique) employeeId = unique.id;
+        suggestions = hits.map((h) => ({employeeId: h.id, name: h.name}));
+        if (!employeeId && guessed.employeeId) employeeId = guessed.employeeId;
+        if (!suggestions.length) suggestions = guessed.suggestions;
+      } else if (guessed.employeeId) {
+        employeeId = guessed.employeeId;
       }
       for (const category of cats) {
-        const id = 'D-' + createHash('sha1').update(category + ':' + relativePath).digest('hex').slice(0, 16);
-        const row = {id, category, relativePath, filename, size: st.size, mtime: Math.trunc(st.mtimeMs), available: true, employeeId, suggestions};
+        const prev = existingByKey.get(category + ':' + relativePath) || existingDoc(existing, category, relativePath);
+        const alreadyBound = Boolean(prev?.employeeId || prev?.candidateId);
+        const id = prev?.id || ('D-' + createHash('sha1').update(category + ':' + relativePath).digest('hex').slice(0, 16));
+        const row = {id, category, relativePath, filename, size: st.size, mtime: Math.trunc(st.mtimeMs), available: true, employeeId: alreadyBound ? (prev.employeeId || null) : employeeId, candidateId: prev?.candidateId || null, suggestions};
         await hr.insertDocument(row, null);
         found.push(row);
+        const bound = alreadyBound || Boolean(row.employeeId);
+        if (!alreadyBound && row.employeeId) paired += 1;
+        else if (!bound && suggestions.length) suggested += 1;
+        if (!bound) unmatched += 1;
       }
     }
   }
-  await hr.setSetting('lastScan', {at: new Date().toISOString(), count: found.length});
-  return {count: found.length};
+  const pendingOcr = ((await hr.state()).ocrReviews || []).filter((r) => r.status === 'pending').length;
+  const summary = {
+    at: new Date().toISOString(),
+    count: found.length,
+    scanned: found.length,
+    paired,
+    suggested,
+    unmatched,
+    pendingOcr,
+    failed: 0,
+    skipped,
+  };
+  await hr.setSetting('lastScan', summary);
+  return summary;
 }
 
 export function fileId() {

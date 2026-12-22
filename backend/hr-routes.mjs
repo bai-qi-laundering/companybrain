@@ -106,7 +106,7 @@ export async function handleHr(req, res, {hr, session, method, path: p, config =
     const view = url.searchParams.get('view') || 'full';
     const id = url.searchParams.get('id') || '';
     const state = await hr.state({view, id});
-    if (view === 'full' || view === 'profile' || view === 'candidate') {
+    if (view === 'full' || view === 'profile' || view === 'candidate' || view === 'staff') {
       state.documents = await enrichDocuments(state.documents || []);
     }
     state.ocr = {geminiConfigured: geminiReady(config), piiKeyConfigured: hasPiiKey(), ...(state.ocr || {})};
@@ -305,6 +305,8 @@ export async function handleHr(req, res, {hr, session, method, path: p, config =
   }
 
   if (method === 'POST' && pathname === '/api/hr/documents/scan') {
+    req.setTimeout(0);
+    res.setTimeout(0);
     const state = await hr.state();
     send(res, 200, await scanFolders(hr, state.employees));
     return true;
@@ -360,6 +362,12 @@ export async function handleHr(req, res, {hr, session, method, path: p, config =
   }
   if (method === 'GET' && (m = pathname.match(/^\/api\/hr\/ocr-reviews\/([^/]+)$/))) {
     send(res, 200, await hr.getOcrReview(decodeURIComponent(m[1]), {reveal: true}));
+    return true;
+  }
+  if (method === 'POST' && (m = pathname.match(/^\/api\/hr\/ocr-reviews\/([^/]+)\/assign$/))) {
+    const body = JSON.parse(await readRaw(req, 50_000) || '{}');
+    if (!body.employeeId) throw new AppError(400, '請選擇員工');
+    send(res, 200, await hr.assignOcrReview(decodeURIComponent(m[1]), body.employeeId, actor));
     return true;
   }
   if (method === 'POST' && (m = pathname.match(/^\/api\/hr\/ocr-reviews\/([^/]+)\/confirm$/))) {

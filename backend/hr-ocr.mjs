@@ -5,7 +5,7 @@ import {isValidTaiwanId, maskTaiwanId, normalizeTaiwanId} from './hr-twid.mjs';
 import {encryptSecret, last4, hasPiiKey, decryptSecret} from './hr-crypto.mjs';
 import {AppError} from './domain.mjs';
 import {access} from 'node:fs/promises';
-import {folderConfig, scanFolders, isIgnoredDocFile, resolveDocFile, isPrimaryDocRoot} from './hr-docs.mjs';
+import {scanFolders, isIgnoredDocFile, resolveDocFile, leftIdentityPath, withDocumentJob} from './hr-docs.mjs';
 
 const BANK_SCHEMA = {
   type: 'object',
@@ -52,6 +52,20 @@ export function geminiReady(config) {
 function mimeOf(filename, fallback) {
   const ext = path.extname(filename || '').toLowerCase();
   return {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.pdf': 'application/pdf'}[ext] || fallback || 'image/jpeg';
+}
+
+export function isOcrableFilename(filename) {
+  const ext = path.extname(filename || '').toLowerCase();
+  return ['.jpg', '.jpeg', '.png', '.webp', '.pdf'].includes(ext);
+}
+
+function safeOcrReason(value) {
+  return String(value || 'ocr-error').replace(/\d{6,}/g, '****').slice(0, 160);
+}
+
+function isLeftRoot(root) {
+  const left = leftIdentityPath();
+  return Boolean(left && root && path.resolve(root) === path.resolve(left));
 }
 
 export async function extractFromFile({absPath, category, filename, mime, config, extract}) {
@@ -203,35 +217,55 @@ export async function batchScanBank(opts) {
 
 export async function batchScanDocuments({hr, config, extract, actor, categories = ['bank', 'identity']} = {}) {
   if (!geminiReady(config) && !extract) {
-    return {ok: false, skipped: 'no-gemini', message: '尚未設定 Gemini，無法批次辨識。上傳與資料夾掃描仍可使用。', scanned: 0, pending: 0, failed: 0, skippedFiles: 0, skippedLeft: 0};
+    const result = {ok: false, skipped: 'no-gemini', message: '尚未設定 Gemini，無法批次辨識。上傳與資料夾掃描仍可使用。', scanned: 0, pending: 0, failed: 0, skippedFiles: 0, skippedLeft: 0, skippedCount: 0, paired: 0, unmatched: 0, pendingOcr: 0, errors: [], skips: []};
+    await hr.setSetting('lastOcrBatch', {at: new Date().toISOString(), ...result});
+    return result;
   }
+  return withDocumentJob('ocr', () => batchScanDocumentsBody({hr, config, extract, actor, categories}));
+}
+
+async function batchScanDocumentsBody({hr, config, extract, actor, categories = ['bank', 'identity']} = {}) {
   const wanted = new Set(categories);
   const state = await hr.state();
-  await scanFolders(hr, state.employees);
+  const scan = await scanFolders(hr, state.employees, {lock: false});
   const after = await hr.state();
-  const docs = after.documents.filter((d) => wanted.has(d.category) && d.available !== false);
+  const docs = [];
+  for (const d of after.documents.filter((row) => wanted.has(row.category))) {
+    const rel = d.relativePath || d.filename || '';
+    const located = await resolveDocFile(d.category, rel);
+    if (located && (isLeftRoot(located.root) || isLeftJobDocPath(rel) || isLeftJobDocPath(located.displayPath))) {
+      docs.push(d);
+      continue;
+    }
+    if (located || d.available !== false) docs.push(d);
+  }
   const already = new Set((after.ocrReviews || []).filter((r) => r.status === 'pending' || r.status === 'confirmed').map((r) => r.documentId));
   let scanned = 0, pending = 0, failed = 0, skippedFiles = 0, skippedLeft = 0;
   const reviews = [];
   const errors = [];
-  const folders = folderConfig();
+  const skips = [];
+  const noteSkip = (doc, reason, bucket) => {
+    const row = {file: doc.filename, category: doc.category, reason};
+    if (bucket === 'left') skippedLeft += 1;
+    else skippedFiles += 1;
+    skips.push(row);
+    console.error('hr ocr skip:', doc.category, doc.filename, reason);
+  };
   for (const doc of docs) {
     const rel = doc.relativePath || doc.filename || '';
-    if (isLeftJobDocPath(rel)) { skippedLeft += 1; continue; }
-    if (isIgnoredDocFile(rel) || isIgnoredDocFile(doc.filename)) { skippedFiles += 1; continue; }
+    if (isLeftJobDocPath(rel)) { noteSkip(doc, 'left-job-folder', 'left'); continue; }
+    if (isIgnoredDocFile(rel) || isIgnoredDocFile(doc.filename)) { noteSkip(doc, 'ignored-file'); continue; }
+    if (!isOcrableFilename(doc.filename || rel)) { noteSkip(doc, 'unsupported-type'); continue; }
     const located = await resolveDocFile(doc.category, rel);
-    if (located && !isPrimaryDocRoot(located.root, doc.category)) { skippedLeft += 1; continue; }
-    if (already.has(doc.id)) { skippedFiles += 1; continue; }
-    const root = folders[doc.category];
-    if (!root) { skippedFiles += 1; continue; }
-    const abs = path.join(root, rel);
+    if (located && (isLeftRoot(located.root) || isLeftJobDocPath(located.displayPath))) { noteSkip(doc, 'left-job-folder', 'left'); continue; }
+    if (already.has(doc.id)) { noteSkip(doc, 'already-reviewed'); continue; }
+    if (!located) { noteSkip(doc, 'missing-file'); continue; }
     try {
-      await access(abs);
-      const extracted = await extractFromFile({absPath: abs, category: doc.category, filename: doc.filename, config, extract});
+      await access(located.abs);
+      const extracted = await extractFromFile({absPath: located.abs, category: doc.category, filename: doc.filename, config, extract});
       scanned += 1;
       if (extracted?.skipped) {
-        skippedFiles += 1;
-        errors.push({file: doc.filename, category: doc.category, reason: extracted.skipped});
+        noteSkip(doc, extracted.skipped);
         continue;
       }
       const review = await hr.insertOcrReview({
@@ -241,8 +275,46 @@ export async function batchScanDocuments({hr, config, extract, actor, categories
       reviews.push({id: review.id, employeeId: review.employeeId, documentId: doc.id, filename: doc.filename, category: doc.category});
     } catch (e) {
       failed += 1;
-      errors.push({file: doc.filename, category: doc.category, reason: e.code === 'ENOENT' ? 'missing-file' : (e.message || 'ocr-error')});
+      const reason = e.code === 'ENOENT' ? 'missing-file' : safeOcrReason(e.code || e.message || 'ocr-error');
+      errors.push({file: doc.filename, category: doc.category, reason});
+      console.error('hr ocr failed:', doc.category, doc.filename, reason);
     }
   }
-  return {ok: true, scanned, pending, failed, skippedFiles, skippedLeft, reviews, errors};
+  const latest = await hr.state();
+  const pendingOcr = (latest.ocrReviews || []).filter((r) => r.status === 'pending').length;
+  const unmatched = (latest.documents || []).filter((d) => d.available !== false && !d.employeeId && !d.candidateId).length;
+  const result = {
+    ok: true,
+    scanned,
+    pending,
+    failed,
+    skippedFiles,
+    skippedLeft,
+    skipped: skippedFiles + skippedLeft,
+    paired: scan.paired || 0,
+    suggested: scan.suggested || 0,
+    unmatched,
+    pendingOcr,
+    count: scan.count || 0,
+    reviews,
+    errors,
+    skips,
+  };
+  await hr.setSetting('lastOcrBatch', {
+    at: new Date().toISOString(),
+    scanned: result.scanned,
+    pending: result.pending,
+    failed: result.failed,
+    skipped: result.skipped,
+    skippedFiles: result.skippedFiles,
+    skippedLeft: result.skippedLeft,
+    paired: result.paired,
+    suggested: result.suggested,
+    unmatched: result.unmatched,
+    pendingOcr: result.pendingOcr,
+    count: result.count,
+    errors: errors.slice(0, 80),
+    skips: skips.slice(0, 80),
+  });
+  return result;
 }
