@@ -184,7 +184,8 @@ export function normalizeItem(raw, fallbackDept) {
     price,
     note: text(raw?.note || raw?.remark, 200),
     department: text(raw?.department || fallbackDept, 40) || fallbackDept,
-    neg: raw?.neg === '' || raw?.neg == null ? '' : numOrNull(raw.neg),
+    up: raw?.up === '' || raw?.up == null ? '' : (numOrNull(raw.up) ?? ''),
+    neg: raw?.neg === '' || raw?.neg == null ? '' : (numOrNull(raw.neg) ?? ''),
   };
 }
 
@@ -242,16 +243,30 @@ function roundHalfUp1(val) {
   return sign * Math.floor(Math.abs(n) * 10 + 0.5 + 1e-9) / 10;
 }
 
+export function hasExplicitPrice(value) {
+  return value !== '' && value != null && parsePriceCell(value) !== null;
+}
+
+/** 原價 → 漲價（手改優先於漲幅公式）→ 議價（有填才覆寫）。議價空白時不把漲價填進議價欄。 */
+export function calcQuotationItem(item, header = {}) {
+  const parsed = parsePriceCell(item?.price);
+  const original = parsed === null ? 0 : roundHalfUp1(parsed);
+  const computedUp = roundHalfUp1(original * (1 + (Number(header.pct) || 0) / 100));
+  const hasUp = hasExplicitPrice(item?.up);
+  const up = hasUp ? roundHalfUp1(item.up) : computedUp;
+  const diff = roundHalfUp1(up - original);
+  const hasNeg = hasExplicitPrice(item?.neg);
+  const neg = hasNeg ? roundHalfUp1(item.neg) : null;
+  const negdiff = hasNeg ? roundHalfUp1(neg - original) : null;
+  const calcMode = header.calcMode || 'up';
+  const unit = calcMode === 'original' ? original : (hasNeg ? neg : up);
+  return {original, computedUp, up, diff, neg, negdiff, unit, hasUp, hasNeg};
+}
+
 export function quotedPrice(item, calcMode, header = {}) {
   const original = parsePriceCell(item?.price);
   if (original === null) return null;
-  const rounded = roundHalfUp1(original);
-  const up = roundHalfUp1(rounded * (1 + (Number(header.pct) || 0) / 100));
-  const hasNeg = item?.neg !== '' && item?.neg != null && parsePriceCell(item.neg) !== null;
-  const neg = hasNeg ? roundHalfUp1(item.neg) : up;
-  if (calcMode === 'original') return rounded;
-  if (calcMode === 'neg') return neg;
-  return hasNeg ? neg : up;
+  return calcQuotationItem(item, {...header, calcMode: calcMode || header.calcMode || 'up'}).unit;
 }
 
 /** Partial update: listed items keep other effective dates; same name+date is replaced. Unlisted prices and all priceNotes stay. */

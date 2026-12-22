@@ -10,7 +10,7 @@ import {Store} from '../backend/store.mjs';
 import {createHandler} from '../backend/app.mjs';
 import {openPglite} from '../scripts/pglite-pool.mjs';
 import {
-  QuotationStore, mergeOrgPrices, previewApply, importQuotations, quotedPrice,
+  QuotationStore, mergeOrgPrices, previewApply, importQuotations, quotedPrice, calcQuotationItem,
   DEFAULT_TERMS, classifyOfficialQuotes, decorateQuotations, resolveOrgPrices, taipeiToday, normalizePayload,
   normalizeQuotationColumns, defaultQuotationColumns,
 } from '../backend/quotations.mjs';
@@ -138,7 +138,7 @@ test('quotation CRUD, version history, CSRF and public editor assets', async () 
     const app = await (await ctx.api('/quotation-app.js')).text();
     assert.match(app, /calcMode: 'up'/);
     assert.match(app, /欄位較多時可左右滑動查看完整表格/);
-    for (const label of ['內部核價版（給老闆）', '客戶正式版（出 PDF）', '+5%', '+10%', '+15%', '+20%', '重設 0%', '套用議價幅度至全部品項', '議價改回跟隨漲價', '依報價日重算有效期限（+30 天）', '適合寬度', '匯出 PDF', '匯出 Excel', '下載圖片 (PNG)', '匯出 JSON 備份', '匯入 JSON']) {
+    for (const label of ['內部核價版（給老闆）', '客戶正式版（出 PDF）', '+5%', '+10%', '+15%', '+20%', '重設 0%', '漲價改回依漲幅計算', '套用議價幅度至全部品項', '清空議價', '依報價日重算有效期限（+30 天）', '適合寬度', '匯出 PDF', '匯出 Excel', '下載圖片 (PNG)', '匯出 JSON 備份', '匯入 JSON']) {
       assert.match(app, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     }
     const html = await (await ctx.api('/')).text();
@@ -291,6 +291,23 @@ test('quoted prices round half up to one decimal and keep per-item negotiation o
   assert.equal(quotedPrice({price: 10, neg: 12}, 'up', {pct: 10}), 12);
   assert.equal(quotedPrice({price: 10, neg: ''}, 'up', {pct: 10}), 11);
   assert.equal(quotedPrice({price: 10, neg: 12}, 'original', {pct: 10}), 10);
+  assert.equal(quotedPrice({price: 21, up: 23, neg: ''}, 'up', {pct: 10}), 23);
+  assert.equal(quotedPrice({price: 21, up: '', neg: ''}, 'up', {pct: 10}), 23.1);
+  assert.equal(quotedPrice({price: 21, up: 23, neg: 22}, 'up', {pct: 10}), 22);
+  assert.equal(quotedPrice({price: 21, up: 23, neg: ''}, 'neg', {pct: 10}), 23);
+  assert.equal(quotedPrice({price: 21, up: 23, neg: 22}, 'original', {pct: 10}), 21);
+  const blankNeg = calcQuotationItem({price: 21, up: 23, neg: ''}, {calcMode: 'up', pct: 10});
+  assert.equal(blankNeg.up, 23);
+  assert.equal(blankNeg.neg, null);
+  assert.equal(blankNeg.negdiff, null);
+  assert.equal(blankNeg.unit, 23);
+  const legacy = normalizePayload({
+    header: {companyName: '洲際', quoteDate: '2026-03-01', calcMode: 'up', pct: 10},
+    sections: [{department: '房務', items: [{name: '浴巾', unit: '件', price: 21, neg: 20}]}],
+  });
+  assert.equal(legacy.sections[0].items[0].up, '');
+  assert.equal(legacy.sections[0].items[0].neg, 20);
+  assert.equal(quotedPrice(legacy.sections[0].items[0], 'up', legacy.header), 20);
 });
 
 test('mergeOrgPrices keeps size notes and import dry-run writes nothing', async () => {
@@ -671,7 +688,7 @@ test('manual item.neg overrides +10% unit price in frontend, official apply, and
   assert.equal(app.calcItem({price: 10, neg: 12}, {calcMode: 'neg', pct: 10}).unit, 12);
   assert.equal(app.calcItem({price: 10, neg: ''}, {calcMode: 'neg', pct: 10}).unit, 11);
   assert.equal(app.calcItem({price: 10, neg: 12}, {calcMode: 'original', pct: 10}).unit, 10);
-  assert.match(src, /議價／自訂單價/);
+  assert.match(src, /name="itemNeg"/);
   assert.match(src, /el\.name === 'pct' \|\| el\.name === 'calcMode'/);
   assert.match(src, /refreshAllItemLive/);
 
@@ -744,6 +761,128 @@ test('manual item.neg overrides +10% unit price in frontend, official apply, and
       if (name === '浴巾' || name === '枕套') units.push([name, Number(row.getCell(3).value)]);
     });
     assert.deepEqual(units, [['浴巾', 12], ['枕套', 11]]);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('edited 漲價 stays in 漲價, 議價 stays blank, and official price uses 23', async () => {
+  const {app, src} = loadQuotationApp();
+  const edited = app.calcItem({price: 21, up: 23, neg: ''}, {calcMode: 'up', pct: 10});
+  assert.equal(edited.original, 21);
+  assert.equal(edited.computedUp, 23.1);
+  assert.equal(edited.up, 23);
+  assert.equal(edited.diff, 2);
+  assert.equal(edited.neg, null);
+  assert.equal(edited.hasNeg, false);
+  assert.equal(edited.unit, 23);
+  const negotiated = app.calcItem({price: 21, up: 23, neg: 22}, {calcMode: 'up', pct: 10});
+  assert.equal(negotiated.up, 23);
+  assert.equal(negotiated.neg, 22);
+  assert.equal(negotiated.unit, 22);
+  const legacyNeg = app.calcItem({price: 21, neg: 20}, {calcMode: 'up', pct: 10});
+  assert.equal(legacyNeg.up, 23.1);
+  assert.equal(legacyNeg.unit, 20);
+  assert.match(src, /name="itemUp"/);
+  assert.match(src, /data-up-override/);
+  assert.match(src, /placeholder="客人填"/);
+  assert.doesNotMatch(src, /議價／自訂單價/);
+
+  const preview = previewApply({
+    quotation: {
+      category: '房務',
+      effectiveDate: '2026-08-01',
+      payload: {
+        header: {companyName: '洲際', quoteDate: '2026-03-01', calcMode: 'up', pct: 10},
+        sections: [{department: '房務', items: [
+          {name: '浴巾', unit: '件', price: 21, up: 23, neg: ''},
+          {name: '枕套', unit: '件', price: 21, up: '', neg: ''},
+          {name: '床單', unit: '件', price: 21, up: 23, neg: 22},
+        ]}],
+      },
+    },
+    org: hotel,
+    catalog: {sheetPrices: {}, customPrices: {}, rules: [], hotelNames: ['洲際'], warnings: []},
+    hotelName: '洲際',
+    skipUnchanged: false,
+  });
+  const byName = Object.fromEntries(preview.items.map((item) => [item.name, item]));
+  assert.equal(byName['浴巾'].newPrice, 23);
+  assert.equal(byName['枕套'].newPrice, 23.1);
+  assert.equal(byName['床單'].newPrice, 22);
+  assert.deepEqual(preview.sheetRows.find((row) => row[2] === '浴巾'), ['洲際', '房務', '浴巾', 23, '2026-08-01']);
+
+  const ctx = await start();
+  try {
+    const created = await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', title: '房務', versionNote: '手改漲價', effectiveDate: '2026-08-01',
+      payload: {
+        header: {
+          companyName: '洲際', quoteDate: '2026-03-01', calcMode: 'up', pct: 10, previewMode: 'internal',
+          columns: ['index', 'name', 'original', 'up', 'diff', 'neg', 'negdiff', 'unitPrice'],
+        },
+        sections: [{department: '房務', items: [
+          {name: '浴巾', unit: '件', price: 21, up: 23, neg: ''},
+          {name: '枕套', unit: '件', price: 21, neg: ''},
+        ]}],
+      },
+    });
+    assert.equal(created.status, 200, await created.clone().text());
+    const quote = (await created.json()).quotation;
+    assert.equal(quote.payload.sections[0].items[0].up, 23);
+    assert.equal(quote.payload.sections[0].items[0].neg, '');
+    assert.equal(quote.payload.sections[0].items[1].up, '');
+    const listed = await (await ctx.api('/api/organizations/hotel1/quotations')).json();
+    assert.equal(listed.quotations[0].payload.sections[0].items[0].up, 23);
+    assert.equal(listed.quotations[0].payload.sections[0].items[0].neg, '');
+
+    const dup = await ctx.api('/api/organizations/hotel1/quotations/' + quote.id + '/duplicate', 'POST', {versionNote: '複製手改漲價'});
+    assert.equal(dup.status, 200);
+    const duplicated = (await dup.json()).quotation;
+    assert.equal(duplicated.payload.sections[0].items[0].up, 23);
+    assert.equal(duplicated.payload.sections[0].items[0].neg, '');
+
+    const applied = await ctx.api('/api/organizations/hotel1/quotations/' + quote.id + '/apply', 'POST', {
+      confirm: true, hotelName: '洲際', skipUnchanged: false,
+    });
+    assert.equal(applied.status, 200, await applied.clone().text());
+    const org = (await ctx.store.read()).organizations.find((o) => o.id === 'hotel1');
+    assert.deepEqual(org.prices.find((p) => p[0] === '浴巾' && p[2] === '2026-08-01'), ['浴巾', 23, '2026-08-01']);
+    assert.deepEqual(org.prices.find((p) => p[0] === '枕套' && p[2] === '2026-08-01'), ['枕套', 23.1, '2026-08-01']);
+    assert.deepEqual(ctx.appended.find((row) => row[2] === '浴巾' && row[4] === '2026-08-01'), ['洲際', '房務', '浴巾', 23, '2026-08-01']);
+
+    const require = createRequire(path.join(root, 'backend/package.json'));
+    const ExcelJS = require('exceljs');
+    const exported = await ctx.api('/api/quotations/export-xlsx', 'POST', {
+      category: '房務',
+      orgName: '洲際',
+      columns: ['index', 'name', 'original', 'up', 'diff', 'neg', 'negdiff', 'unitPrice'],
+      payload: {
+        header: {
+          companyName: '洲際', quoteDate: '2026-03-01', calcMode: 'up', pct: 10, previewMode: 'internal',
+          columns: ['index', 'name', 'original', 'up', 'diff', 'neg', 'negdiff', 'unitPrice'],
+        },
+        sections: [{department: '房務', items: [
+          {name: '浴巾', unit: '件', price: 21, up: 23, neg: ''},
+        ]}],
+      },
+    });
+    assert.equal(exported.status, 200, await exported.clone().text());
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await exported.arrayBuffer()));
+    const ws = wb.getWorksheet('報價單') || wb.worksheets[0];
+    let towel = null;
+    ws.eachRow((row) => {
+      if (String(row.getCell(2).value || '') === '浴巾') towel = row;
+    });
+    assert.ok(towel);
+    assert.equal(Number(towel.getCell(3).value), 21);
+    assert.equal(Number(towel.getCell(4).value), 23);
+    assert.equal(Number(towel.getCell(5).value), 2);
+    assert.equal(towel.getCell(6).value == null || towel.getCell(6).value === '', true);
+    assert.equal(towel.getCell(7).value == null || towel.getCell(7).value === '', true);
+    assert.equal(Number(towel.getCell(8).value), 23);
   } finally {
     ctx.server.close();
     await ctx.db.close();

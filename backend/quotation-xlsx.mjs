@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import {
-  DEFAULT_TERMS, headerNote, normalizePayload, normalizeQuotationColumns, quotedPrice,
+  DEFAULT_TERMS, calcQuotationItem, headerNote, normalizePayload, normalizeQuotationColumns,
 } from './quotations.mjs';
 
 export const QUOTATION_COLUMN_LABELS = {
@@ -26,34 +26,15 @@ const fillLabel = {type: 'pattern', pattern: 'solid', fgColor: {argb: 'FFF4F6F8'
 const fillTable = {type: 'pattern', pattern: 'solid', fgColor: {argb: 'FFD9D9D9'}};
 const fontName = 'Microsoft JhengHei';
 
-const round1 = (n) => {
-  const x = Number(n);
-  if (!Number.isFinite(x)) return 0;
-  const sign = x < 0 ? -1 : 1;
-  return sign * Math.floor(Math.abs(x) * 10 + 0.5 + 1e-9) / 10;
-};
-
-function calcItem(item, header) {
-  const original = round1(Number(item.price) || 0);
-  const up = round1(original * (1 + (Number(header.pct) || 0) / 100));
-  const diff = round1(up - original);
-  const hasNeg = item.neg !== '' && item.neg != null && Number.isFinite(Number(item.neg));
-  const neg = hasNeg ? round1(Number(item.neg)) : up;
-  const negdiff = round1(neg - original);
-  const unit = quotedPrice(item, header.calcMode, header) ?? (
-    header.calcMode === 'original' ? original : header.calcMode === 'neg' ? neg : (hasNeg ? neg : up)
-  );
-  return {original, up, diff, neg, negdiff, unit};
-}
-
 function cellValue(key, item, header, n) {
-  const c = calcItem(item, header);
+  const c = calcQuotationItem(item, header);
   if (key === 'index') return n;
   if (key === 'name') return item.name || '';
   if (key === 'spec') return item.spec || '';
   if (key === 'unit') return item.unit || '';
   if (key === 'note') return item.note || '';
   if (key === 'unitPrice') return c.unit;
+  if (key === 'neg' || key === 'negdiff') return c.hasNeg ? c[key] : '';
   return c[key];
 }
 
@@ -209,6 +190,7 @@ export async function buildQuotationXlsx(input = {}) {
             wrapText: true,
           };
           if (PRICE_KEYS.has(key) && typeof cell.value === 'number') cell.numFmt = '0.0';
+          if ((key === 'neg' || key === 'negdiff') && cell.value === '') cell.numFmt = '@';
         });
         for (let c = columns.length + 1; c <= colCount; c += 1) ws.getCell(row, c).border = border;
         ws.getRow(row).height = 18;

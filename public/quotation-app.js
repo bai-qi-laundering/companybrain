@@ -48,7 +48,7 @@
   let columns = defaultColumns('customer');
 
   function emptyItem(department) {
-    return {name: '', spec: '', unit: '件', price: '', note: '', department: department || '房務', neg: ''};
+    return {name: '', spec: '', unit: '件', price: '', note: '', department: department || '房務', up: '', neg: ''};
   }
 
   function emptyQuote(orgName, category) {
@@ -86,23 +86,35 @@
     };
   }
 
+  function hasExplicitPrice(value) {
+    return value !== '' && value != null && Number.isFinite(Number(value));
+  }
+
   function hasExplicitNeg(item) {
-    return item.neg !== '' && item.neg != null && Number.isFinite(Number(item.neg));
+    return hasExplicitPrice(item?.neg);
+  }
+
+  function hasExplicitUp(item) {
+    return hasExplicitPrice(item?.up);
   }
 
   function calcItem(item, header) {
     const original = round1(Number(item.price) || 0);
-    const up = round1(original * (1 + (Number(header.pct) || 0) / 100));
+    const computedUp = round1(original * (1 + (Number(header.pct) || 0) / 100));
+    const hasUp = hasExplicitUp(item);
+    const up = hasUp ? round1(Number(item.up)) : computedUp;
     const diff = round1(up - original);
     const hasNeg = hasExplicitNeg(item);
-    const neg = hasNeg ? round1(Number(item.neg)) : up;
-    const negdiff = round1(neg - original);
-    const unit = header.calcMode === 'original'
-      ? original
-      : header.calcMode === 'neg'
-        ? neg
-        : (hasNeg ? neg : up);
-    return {original, up, diff, neg, negdiff, unit};
+    const neg = hasNeg ? round1(Number(item.neg)) : null;
+    const negdiff = hasNeg ? round1(neg - original) : null;
+    const unit = header.calcMode === 'original' ? original : (hasNeg ? neg : up);
+    return {original, computedUp, up, diff, neg, negdiff, unit, hasUp, hasNeg};
+  }
+
+  function upInputValue(item, header) {
+    if (hasExplicitUp(item)) return fmt(round1(Number(item.up)));
+    if (item.price === '' || item.price == null) return '';
+    return fmt(calcItem({...item, up: ''}, header).up);
   }
 
   function unitPrice(item, header) {
@@ -139,6 +151,9 @@
         unit: row.querySelector('[name="itemUnit"]')?.value || '件',
         price: row.querySelector('[name="itemPrice"]')?.value || '',
         note: row.querySelector('[name="itemNote"]')?.value || '',
+        up: row.querySelector('[name="itemUp"]')?.dataset.upOverride === '1'
+          ? (row.querySelector('[name="itemUp"]')?.value || '')
+          : '',
         neg: row.querySelector('[name="itemNeg"]')?.value || '',
         department,
       }));
@@ -173,6 +188,7 @@
     if (key === 'unit') return esc(item.unit || '');
     if (key === 'note') return esc(item.note || '');
     if (key === 'unitPrice') return fmt(c.unit);
+    if ((key === 'neg' || key === 'negdiff') && !c.hasNeg) return '';
     return fmt(c[key]);
   }
 
@@ -303,10 +319,11 @@
         </div>
         <label>議價幅度 %（以原價為基準）<input name="negPct" type="number" step="0.1" value="${esc(h.negPct ?? 0)}"></label>
         <div class="quotation-wide quotation-inline-actions">
+          <button type="button" data-reset-up>漲價改回依漲幅計算</button>
           <button type="button" data-fill-neg>套用議價幅度至全部品項</button>
-          <button type="button" data-clear-neg>議價改回跟隨漲價</button>
+          <button type="button" data-clear-neg>清空議價</button>
         </div>
-        <p class="quotation-note quotation-wide">漲價＝原價 ×（1＋漲幅％），四捨五入至小數點後一位。議價空白時自動跟隨漲價；可逐項覆寫。差價＝漲價－原價，議價差價＝議價－原價。</p>
+        <p class="quotation-note quotation-wide">按漲幅後，漲價＝原價 ×（1＋漲幅％），四捨五入至小數點後一位，可再逐項改漲價（例如 23.1 改成 23）。調整漲幅會依新漲幅重算全部漲價。議價留給客人填寫，請保持空白。差價＝漲價－原價；有填議價時，議價差價＝議價－原價。</p>
         ${columnChecksHtml()}
         <label class="quotation-wide">交易條款與備註<textarea name="headerNote" rows="8">${esc(termsText(h.note))}</textarea></label>
         <div class="quotation-wide quotation-inline-actions"><button type="button" data-apply-terms>套用公版條款</button></div>
@@ -323,9 +340,10 @@
           <label>規格／尺寸<input name="itemSpec" value="${esc(item.spec || '')}"></label>
           <label>單位<input name="itemUnit" value="${esc(item.unit || '件')}"></label>
           <label>原價<input name="itemPrice" type="number" step="0.1" value="${esc(item.price ?? '')}"></label>
-          <label>議價／自訂單價<input name="itemNeg" type="number" step="0.1" value="${esc(item.neg ?? '')}" placeholder="${fmt(c.up)}"></label>
+          <label>漲價<input name="itemUp" type="number" step="0.1" value="${esc(upInputValue(item, h))}" data-up-override="${c.hasUp ? '1' : ''}" placeholder="${fmt(c.computedUp)}"></label>
+          <label>議價<input name="itemNeg" type="number" step="0.1" value="${esc(item.neg ?? '')}" placeholder="客人填"></label>
           <label>備註<input name="itemNote" value="${esc(item.note || '')}"></label>
-          <div class="quotation-item-live"><span>漲價 ${fmt(c.up)}</span><span>差價 ${fmt(c.diff)}</span><span>議價差價 ${fmt(c.negdiff)}</span><span>最終單價 ${fmt(c.unit)}</span></div>
+          <div class="quotation-item-live"><span>漲價 ${fmt(c.up)}</span><span>差價 ${fmt(c.diff)}</span><span>議價差價 ${c.hasNeg ? fmt(c.negdiff) : '—'}</span><span>最終單價 ${fmt(c.unit)}</span></div>
           <div class="quotation-item-moves">
             <button type="button" data-move-item="up" title="上移">↑</button>
             <button type="button" data-move-item="down" title="下移">↓</button>
@@ -663,6 +681,7 @@
         unit: item.unit || '件',
         price: item.price ?? '',
         note: item.note || '',
+        up: item.up == null ? '' : item.up,
         neg: item.neg == null ? '' : item.neg,
       }));
     return {
@@ -731,10 +750,21 @@
       dirty = true;
       refreshPaper(root);
     });
+    const clearUpOverrides = () => {
+      current.payload.sections.forEach((section) => section.items.forEach((item) => { item.up = ''; }));
+    };
     root.querySelectorAll('[data-pct]').forEach((b) => b.onclick = () => {
       const pct = root.querySelector('[name="pct"]');
       if (pct) pct.value = b.dataset.pct;
       syncCurrent(root);
+      current.payload.header.pct = Number(b.dataset.pct);
+      clearUpOverrides();
+      dirty = true;
+      render(root);
+    });
+    root.querySelector('[data-reset-up]')?.addEventListener('click', () => {
+      syncCurrent(root);
+      clearUpOverrides();
       dirty = true;
       render(root);
     });
@@ -918,21 +948,36 @@
       }
     });
     bindPreviewTools(root);
-    const refreshItemLive = (row, header) => {
-      if (!row) return;
-      const item = {
+    const headerFromEditor = () => ({
+      ...(current?.payload?.header || {}),
+      calcMode: root.querySelector('[name="calcMode"]')?.value || current?.payload?.header?.calcMode || 'up',
+      pct: Number(root.querySelector('[name="pct"]')?.value || 0),
+    });
+    const itemFromRow = (row) => {
+      const upEl = row.querySelector('[name="itemUp"]');
+      return {
         price: row.querySelector('[name="itemPrice"]')?.value,
+        up: upEl?.dataset.upOverride === '1' ? (upEl.value || '') : '',
         neg: row.querySelector('[name="itemNeg"]')?.value,
       };
+    };
+    const refreshItemLive = (row, header, {syncUpInput = false} = {}) => {
+      if (!row) return;
+      const item = itemFromRow(row);
       const c = calcItem(item, header);
       const live = row.querySelector('.quotation-item-live');
-      if (live) live.innerHTML = `<span>漲價 ${fmt(c.up)}</span><span>差價 ${fmt(c.diff)}</span><span>議價差價 ${fmt(c.negdiff)}</span><span>最終單價 ${fmt(c.unit)}</span>`;
-      const neg = row.querySelector('[name="itemNeg"]');
-      if (neg) neg.placeholder = fmt(c.up);
+      if (live) live.innerHTML = `<span>漲價 ${fmt(c.up)}</span><span>差價 ${fmt(c.diff)}</span><span>議價差價 ${c.hasNeg ? fmt(c.negdiff) : '—'}</span><span>最終單價 ${fmt(c.unit)}</span>`;
+      const upEl = row.querySelector('[name="itemUp"]');
+      if (upEl) {
+        upEl.placeholder = fmt(c.computedUp);
+        if (syncUpInput && upEl.dataset.upOverride !== '1') {
+          upEl.value = item.price === '' || item.price == null ? '' : fmt(c.computedUp);
+        }
+      }
     };
-    const refreshAllItemLive = () => {
-      const header = current?.payload?.header || {};
-      root.querySelectorAll('.quotation-item').forEach((row) => refreshItemLive(row, header));
+    const refreshAllItemLive = ({syncUpInput = false} = {}) => {
+      const header = headerFromEditor();
+      root.querySelectorAll('.quotation-item').forEach((row) => refreshItemLive(row, header, {syncUpInput}));
     };
     const applyColumnToggle = (el) => {
       if (!el?.dataset?.col) return true;
@@ -957,20 +1002,39 @@
           const until = root.querySelector('[name="validUntil"]');
           if (until && el.value) until.value = addDays(el.value, 30);
         }
+        if (el.name === 'itemUp') {
+          el.dataset.upOverride = el.value === '' ? '' : '1';
+        }
+        if (el.name === 'pct') {
+          root.querySelectorAll('[name="itemUp"]').forEach((upEl) => { upEl.dataset.upOverride = ''; });
+        }
+        if (el.name === 'itemPrice') {
+          const upEl = el.closest('.quotation-item')?.querySelector('[name="itemUp"]');
+          if (upEl && upEl.dataset.upOverride !== '1') {
+            const header = headerFromEditor();
+            const price = el.value;
+            upEl.value = price === '' ? '' : fmt(calcItem({price, up: ''}, header).computedUp);
+          }
+        }
         syncCurrent(root);
         refreshPaper(root);
-        if (el.name === 'pct' || el.name === 'calcMode') refreshAllItemLive();
+        if (el.name === 'pct' || el.name === 'calcMode') refreshAllItemLive({syncUpInput: el.name === 'pct'});
         else {
           const row = el.closest('.quotation-item');
-          if (row && (el.name === 'itemPrice' || el.name === 'itemNeg')) refreshItemLive(row, current.payload.header);
+          if (row && (el.name === 'itemPrice' || el.name === 'itemNeg' || el.name === 'itemUp')) {
+            refreshItemLive(row, headerFromEditor(), {syncUpInput: el.name === 'itemPrice' || (el.name === 'itemUp' && el.value === '')});
+          }
         }
       });
       el.addEventListener('change', () => {
         if (!applyColumnToggle(el)) return;
         dirty = true;
+        if (el.name === 'pct') {
+          root.querySelectorAll('[name="itemUp"]').forEach((upEl) => { upEl.dataset.upOverride = ''; });
+        }
         syncCurrent(root);
         refreshPaper(root);
-        if (el.name === 'pct' || el.name === 'calcMode') refreshAllItemLive();
+        if (el.name === 'pct' || el.name === 'calcMode') refreshAllItemLive({syncUpInput: el.name === 'pct'});
       });
     });
   }
