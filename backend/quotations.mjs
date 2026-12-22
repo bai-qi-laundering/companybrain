@@ -10,19 +10,30 @@ const fail = (message, status = 400) => { throw Object.assign(new Error(message)
 
 export const QUOTATION_COLUMN_KEYS = ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'neg', 'negdiff', 'unitPrice', 'note'];
 export const QUOTATION_PRICE_COLUMN_KEYS = ['original', 'up', 'diff', 'neg', 'negdiff'];
+export const QUOTATION_TEMPLATE_COLUMNS = ['index', 'name', 'unit', 'unitPrice'];
+const OLD_CUSTOMER_DEFAULT_COLUMNS = ['index', 'name', 'spec', 'unit', 'unitPrice', 'note'];
 export function defaultQuotationColumns(mode) {
   return mode === 'internal'
     ? ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'note']
-    : ['index', 'name', 'spec', 'unit', 'unitPrice', 'note'];
+    : QUOTATION_TEMPLATE_COLUMNS.slice();
 }
 export function normalizeQuotationColumns(raw, mode = 'customer') {
   const chosen = Array.isArray(raw) ? raw.filter((key) => QUOTATION_COLUMN_KEYS.includes(key)) : [];
   if (!chosen.length) return defaultQuotationColumns(mode);
+  const ordered = QUOTATION_COLUMN_KEYS.filter((key) => chosen.includes(key));
+  if (mode !== 'internal' && ordered.length === OLD_CUSTOMER_DEFAULT_COLUMNS.length
+    && ordered.every((key, i) => key === OLD_CUSTOMER_DEFAULT_COLUMNS[i])) {
+    return defaultQuotationColumns('customer');
+  }
   if (chosen.every((key) => QUOTATION_PRICE_COLUMN_KEYS.includes(key))) {
     const base = defaultQuotationColumns(mode).filter((key) => key !== 'unitPrice' || mode !== 'internal');
     return [...base, ...chosen.filter((key) => !base.includes(key))];
   }
-  return QUOTATION_COLUMN_KEYS.filter((key) => chosen.includes(key));
+  return ordered;
+}
+export function usesSplitItemTable(columns) {
+  const cols = Array.isArray(columns) ? columns : [];
+  return cols.length > 0 && cols.every((key) => QUOTATION_TEMPLATE_COLUMNS.includes(key));
 }
 
 export const DEFAULT_TERMS = `※報價有效期限：本報價單自報價日起 30天內有效，逾期需重新確認價格。

@@ -5,20 +5,29 @@
   const COLS = {index: '項次', name: '品名', spec: '規格', unit: '單位', original: '原價', up: '漲價', diff: '差價', neg: '議價', negdiff: '議價差價', unitPrice: '單價', note: '備註'};
   const PRICE_COLS = ['original', 'up', 'diff', 'neg', 'negdiff'];
   const COL_KEYS = Object.keys(COLS);
+  const TEMPLATE_COLUMNS = ['index', 'name', 'unit', 'unitPrice'];
+  const OLD_CUSTOMER_DEFAULT = ['index', 'name', 'spec', 'unit', 'unitPrice', 'note'];
   const defaultColumns = (mode) => mode === 'internal'
     ? ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'note']
-    : ['index', 'name', 'spec', 'unit', 'unitPrice', 'note'];
+    : TEMPLATE_COLUMNS.slice();
   const normalizeColumns = (raw, mode) => {
     const chosen = Array.isArray(raw) ? raw.filter((key) => COLS[key]) : [];
     if (!chosen.length) return defaultColumns(mode);
+    const ordered = COL_KEYS.filter((key) => chosen.includes(key));
+    if (mode !== 'internal' && ordered.length === OLD_CUSTOMER_DEFAULT.length && ordered.every((key, i) => key === OLD_CUSTOMER_DEFAULT[i])) {
+      return defaultColumns('customer');
+    }
     if (chosen.every((key) => PRICE_COLS.includes(key))) {
       return [...defaultColumns(mode).filter((key) => key !== 'unitPrice' || mode !== 'internal'), ...chosen.filter((key) => !defaultColumns(mode).includes(key))];
     }
-    return COL_KEYS.filter((key) => chosen.includes(key));
+    return ordered;
   };
+  const usesSplitItemTable = (cols) => cols.length > 0 && cols.every((key) => TEMPLATE_COLUMNS.includes(key));
   const DEFAULT_TERMS = '※報價有效期限：本報價單自報價日起 30天內有效，逾期需重新確認價格。\n※付款相關事宜：1.對帳單於每月5日前送達。\n　　　　　　　　2.次月31日前以匯款或支票付款。\n　　　　　　　　3.支票票期為一個月。\n※洗滌物品未列出者，以雙方議價訂定之。\n※本公司報價皆不含稅。\n※因農曆春節期間（小年夜至初三）因應勞基法。春節期間所有報價單價將調漲 30%。\n※目前有服務五星級飯店：然一、洲際、日航、H2O、承億';
   const termsText = (note) => String(note || '').trim() ? String(note) : DEFAULT_TERMS;
   const FONT_SCALES = {standard: 0.92, large: 1, xlarge: 1.14};
+  const TEMPLATE_ITEM_ROWS = 17;
+  const slashDate = (ymd) => String(ymd || '').replace(/-/g, '/');
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const today = () => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date());
   const round1 = (n) => {
@@ -229,46 +238,97 @@
     return scheduled ? `目前正式報價：${active}。已排程正式報價：${scheduled}` : `目前正式報價：${active}`;
   }
 
+  function namedItems(quote) {
+    const out = [];
+    for (const sec of quote.payload?.sections || []) {
+      for (const item of sec.items || []) {
+        if (item?.name) out.push(item);
+      }
+    }
+    return out;
+  }
+
+  function customerItemCells(item, header, n) {
+    if (!item) return '<td class="idx"></td><td></td><td></td><td></td>';
+    return `<td class="idx">${n}</td><td>${esc(item.name)}</td><td>${esc(item.unit || '')}</td><td>${fmt(calcItem(item, header).unit)}</td>`;
+  }
+
+  function customerItemsHtml(quote) {
+    const header = quote.payload.header || {};
+    const items = namedItems(quote);
+    const rows = Math.max(TEMPLATE_ITEM_ROWS, Math.ceil(items.length / 2) || TEMPLATE_ITEM_ROWS);
+    let body = '';
+    for (let i = 0; i < rows; i += 1) {
+      body += `<tr>${customerItemCells(items[i], header, i + 1)}${customerItemCells(items[i + rows], header, i + 1 + rows)}</tr>`;
+    }
+    return `<table class="qtable q-items"><thead><tr>
+      <th>項次</th><th>品名 / 服務項目</th><th>單位</th><th>單價 (NTD)</th>
+      <th>項次</th><th>品名 / 服務項目</th><th>單位</th><th>單價 (NTD)</th>
+    </tr></thead><tbody>${body}</tbody></table>`;
+  }
+
+  function sheetColLabel(key) {
+    if (key === 'name') return '品名 / 服務項目';
+    if (key === 'unitPrice') return '單價 (NTD)';
+    return COLS[key] || key;
+  }
+
+  function singleItemsHtml(quote) {
+    const header = quote.payload.header || {};
+    const cols = visibleCols();
+    const items = namedItems(quote);
+    const rows = Math.max(TEMPLATE_ITEM_ROWS, items.length || TEMPLATE_ITEM_ROWS);
+    const head = cols.map((key) => `<th>${sheetColLabel(key)}</th>`).join('');
+    let body = '';
+    for (let i = 0; i < rows; i += 1) {
+      const item = items[i];
+      body += item
+        ? `<tr>${cols.map((key) => `<td>${columnCell(key, item, header, i + 1)}</td>`).join('')}</tr>`
+        : `<tr>${cols.map(() => '<td></td>').join('')}</tr>`;
+    }
+    return `<table class="qtable q-items-single"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+  }
+
   function paperHtml(quote) {
     const header = quote.payload.header || {};
     const assets = window.QuotationAssets || {};
-    const sections = quote.payload.sections || [];
     const cols = visibleCols();
-    const wide = cols.length > 6 || cols.some((key) => PRICE_COLS.includes(key));
-    let n = 0;
-    const head = cols.map((key) => `<th>${COLS[key]}</th>`).join('');
-    const body = sections.map((sec) => {
-      const rows = (sec.items || []).filter((i) => i.name).map((item) => {
-        n += 1;
-        return `<tr>${cols.map((key) => `<td>${columnCell(key, item, header, n)}</td>`).join('')}</tr>`;
-      }).join('');
-      return `<div class="q-section-title">${esc(sec.department)}</div><table class="qtable"><thead><tr>${head}</tr></thead><tbody>${rows || `<tr><td colspan="${Math.max(cols.length, 1)}">尚未加入品項</td></tr>`}</tbody></table>`;
-    }).join('');
-    const count = sections.reduce((a, s) => a + (s.items || []).filter((i) => i.name).length, 0);
-    return `<article class="q-sheet q-paper${wide || previewMode === 'internal' ? ' internal' : ''}" id="quotation-paper">
+    const split = usesSplitItemTable(cols);
+    const wide = !split && (cols.length > 6 || cols.some((key) => PRICE_COLS.includes(key)));
+    const items = namedItems(quote);
+    const overflow = split ? items.length > TEMPLATE_ITEM_ROWS * 2 : items.length > TEMPLATE_ITEM_ROWS;
+    const body = split ? customerItemsHtml(quote) : singleItemsHtml(quote);
+    return `<article class="q-sheet q-paper${wide ? ' internal' : ''}${split ? ' customer' : ' internal-review'}" id="quotation-paper">
       <div class="q-sheet-main">
       <div class="q-header">
-        <div class="q-brand">${assets.logo ? `<img class="logo" alt="百麒國際股份有限公司" src="${assets.logo}">` : ''}
-          <div class="q-meta"><div>百麒國際股份有限公司</div><div>統一編號：96842769 ｜ 電話：(07) 375-6936</div><div>高雄市仁武區八德西路81巷63號</div></div>
+        <div class="q-brand">${assets.logo ? `<img class="logo" alt="百麒國際股份有限公司" src="${assets.logo}">` : ''}</div>
+        <div class="q-meta">
+          <div>統一編號：96842769  ｜  電話：(07) 375-6936  ｜  傳真：(07) 375-5809</div>
+          <div>公司地址：高雄市仁武區八德西路81巷63號  ｜  Email：h073756936@gmail.com</div>
         </div>
-        <div class="q-title"><div class="zh">報 價 單</div><div class="en">QUOTATION</div></div>
       </div>
+      <div class="q-title-bar"><div class="zh">報 價 單</div><div class="en">QUOTATION</div></div>
       <div class="q-info">
-        <table><caption>客戶資料</caption>
+        <table>
+          <caption>客戶資料  CLIENT INFORMATION</caption>
           <tr><th>客戶名稱</th><td>${esc(header.companyName)}</td></tr>
           <tr><th>統一編號</th><td>${esc(header.clientTaxId)}</td></tr>
-          <tr><th>聯絡人</th><td>${esc(header.contact)}</td></tr>
-          <tr><th>電話</th><td>${esc(header.phone)}</td></tr>
+          <tr><th>聯 絡 人</th><td>${esc(header.contact)}</td></tr>
+          <tr><th>聯絡電話</th><td>${esc(header.phone)}</td></tr>
+          <tr><th>電子信箱</th><td>${esc(header.email)}</td></tr>
         </table>
-        <table><caption>報價資訊</caption>
-          <tr><th>報價日期</th><td>${esc(header.quoteDate)}</td></tr>
-          <tr><th>有效期限</th><td>${esc(header.validUntil || quote.effectiveDate || '')}</td></tr>
-          <tr><th>部門分類</th><td>${esc(quote.category)}</td></tr>
-          <tr><th>聯絡窗口</th><td>${esc(header.contactWindow)} ${esc(header.contactMobile)}</td></tr>
+        <table>
+          <caption>報價資訊  QUOTE DETAILS</caption>
+          <tr><th>製表人</th><td>${esc(header.preparer)}</td></tr>
+          <tr><th>報價日期</th><td>${esc(slashDate(header.quoteDate))}</td></tr>
+          <tr><th>有效期限</th><td>${esc(slashDate(header.validUntil || quote.effectiveDate || ''))}</td></tr>
+          <tr><th>聯絡窗口</th><td>${esc(header.contactWindow)}</td></tr>
+          <tr><th>聯絡手機</th><td>${esc(header.contactMobile)}</td></tr>
         </table>
       </div>
       ${body}
-      <div class="q-sum">共 ${count} 項 · 報價皆不含稅${cols.some((key) => PRICE_COLS.includes(key)) ? ' · 差價＝漲價－原價' : ''}</div>
+      ${overflow ? '<div class="q-overflow-note">品項超過一頁格數，請先預覽再列印，避免跨頁。</div>' : ''}
+      ${split ? '' : `<div class="q-sum">共 ${items.length} 項 · 報價皆不含稅${cols.some((key) => PRICE_COLS.includes(key)) ? ' · 差價＝漲價－原價' : ''}</div>`}
       <div class="q-terms-block">
         <div class="q-terms-head">交易條款與備註  TERMS &amp; CONDITIONS</div>
         <div class="q-terms"><div class="q-terms-text">${esc(termsText(header.note))}</div>${assets.qr ? `<img alt="聯絡 QR" src="${assets.qr}">` : ''}</div>
@@ -277,12 +337,12 @@
       <div class="q-signs">
         <div class="q-sign">
           <div class="q-sign-head">客戶確認回簽  CLIENT APPROVAL</div>
-          <div class="q-sign-body"><div class="q-sign-line">授權簽名 / 公司大小章：________________</div></div>
-          <div class="q-sign-foot left">確認日期：　　　年　　月　　日</div>
+          <div class="q-sign-body"><div class="q-sign-line">授權簽名 / 公司大小章：_______________________</div></div>
+          <div class="q-sign-foot left">確認日期：　　　　年　　　月　　　日</div>
         </div>
         <div class="q-sign">
           <div class="q-sign-head">報價單位簽章  ISSUED BY</div>
-          <div class="q-sign-body"><div class="q-sign-line">業務經辦 / 主管核准：________________</div></div>
+          <div class="q-sign-body"><div class="q-sign-line">業務經辦 / 主管核准：_______________________</div></div>
           <div class="q-sign-foot center">公司印鑑 / 報價專用章</div>
         </div>
       </div>
@@ -308,6 +368,8 @@
         <label>電話<input name="phone" value="${esc(h.phone || '')}"></label>
         <label>Email<input name="email" value="${esc(h.email || '')}"></label>
         <label>製表人<input name="preparer" value="${esc(h.preparer || '')}"></label>
+        <label>聯絡窗口<input name="contactWindow" value="${esc(h.contactWindow || '黃彥銘')}"></label>
+        <label>聯絡手機<input name="contactMobile" value="${esc(h.contactMobile || '0912-931609')}"></label>
         <label>計價方式<select name="calcMode"><option value="original"${h.calcMode === 'original' ? ' selected' : ''}>原價</option><option value="up"${h.calcMode === 'up' ? ' selected' : ''}>漲價</option><option value="neg"${h.calcMode === 'neg' ? ' selected' : ''}>議價</option></select></label>
         <label>漲幅 %<input name="pct" type="number" step="0.1" value="${esc(h.pct ?? 0)}"></label>
         <div class="quotation-wide quotation-presets">
@@ -328,8 +390,6 @@
         <label class="quotation-wide">交易條款與備註<textarea name="headerNote" rows="8">${esc(termsText(h.note))}</textarea></label>
         <div class="quotation-wide quotation-inline-actions"><button type="button" data-apply-terms>套用公版條款</button></div>
         <input type="hidden" name="quoteNo" value="${esc(h.quoteNo || '')}">
-        <input type="hidden" name="contactWindow" value="${esc(h.contactWindow || '黃彥銘')}">
-        <input type="hidden" name="contactMobile" value="${esc(h.contactMobile || '0912-931609')}">
       </div>
       ${sections.map((sec, si) => `<div class="quotation-section" data-section="${si}">
         <label>部門／分類<input name="department" value="${esc(sec.department)}"></label>
@@ -382,7 +442,10 @@
       <button type="button" data-font="large" class="${fontLevel === 'large' ? 'on' : ''}">大</button>
       <button type="button" data-font="xlarge" class="${fontLevel === 'xlarge' ? 'on' : ''}">特大</button>
     </div>
-    ${visibleCols().length > 6 ? '<p class="quotation-note quotation-scroll-hint">欄位較多時可左右滑動查看完整表格。</p>' : ''}
+    ${!usesSplitItemTable(visibleCols()) && visibleCols().length > 6 ? '<p class="quotation-note quotation-scroll-hint">欄位較多時可左右滑動查看完整表格。</p>' : ''}
+    <p class="quotation-note">${usesSplitItemTable(visibleCols())
+      ? '客戶正式版依報價單範本顯示項次、品名、單位與單價。單價採議價，未填則用漲價，再不然用原價。空白列會保留，方便列印。'
+      : '已勾選的欄位會印在這張報價單上。原價、漲價、議價等欄位較多時，品項改為單欄全寬表格，其餘版面維持新格式。議價未填時保持空白，留給客人填寫。'}</p>
     <div class="quotation-paper-stage"><div class="quotation-paper-scale">${paperHtml(current)}</div></div>`;
   }
 
