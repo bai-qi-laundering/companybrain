@@ -29,7 +29,8 @@
 .quotation-mode,.quotation-presets,.quotation-inline-actions,.quotation-zoom-bar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
 .quotation-mode button,.quotation-presets button,.quotation-inline-actions button,.quotation-zoom-bar button{min-height:44px;border:1px solid var(--line);border-radius:999px;padding:8px 14px;background:#fff;font-size:15px}
 .quotation-mode button.on,.quotation-presets button.on,.quotation-zoom-bar button.on{background:#173447;color:#fff;border-color:#173447}
-.quotation-item{display:grid;grid-template-columns:1.3fr .7fr .55fr .65fr .65fr .9fr;gap:6px;margin:8px 0;align-items:end}
+.quotation-item{display:grid;grid-template-columns:1.2fr .65fr .5fr .58fr .58fr .58fr .85fr;gap:6px;margin:8px 0;align-items:end}
+.quotation-item input[data-up-override="1"]{border-color:#23485f;background:#f4f8fb}
 .quotation-item input{min-height:44px;font-size:16px}
 .quotation-item-live{grid-column:1/-2;display:flex;flex-wrap:wrap;gap:10px;font-size:13px;color:var(--muted)}
 .quotation-item-moves{display:flex;gap:6px}
