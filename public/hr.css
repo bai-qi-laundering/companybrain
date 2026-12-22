@@ -117,6 +117,17 @@
 #hr-root dialog.hr-dlg .dlg-fields{overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:4px 20px 12px;max-height:calc(100vh - 320px);max-height:calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 280px)}
 #hr-root dialog.hr-dlg .dlg-actions{position:static;flex-shrink:0;display:flex;flex-wrap:wrap;gap:8px;background:#fff;border-top:1px solid var(--hr-line);margin:0;padding:12px 20px calc(12px + env(safe-area-inset-bottom,0px))}
 #hr-root dialog.hr-dlg .dlg-actions .hr-btn{min-height:44px;padding:10px 16px}
+#hr-root .hr-job-status{background:#eef5fb;border:1px solid #c5d7e6;border-radius:8px;padding:10px 12px;margin:0 0 12px;line-height:1.55}
+#hr-root .hr-job-status.busy{background:#fff8e8;border-color:#e4c98a}
+#hr-root .unmatched-box{margin:0 0 16px}
+#hr-root .unmatched-list{display:grid;gap:10px;max-height:min(70vh,720px);overflow:auto;-webkit-overflow-scrolling:touch}
+#hr-root .unmatched-card{border:1px solid var(--hr-line);border-radius:10px;padding:12px;background:#fff;display:grid;gap:8px}
+#hr-root .unmatched-card .unmatched-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#hr-root .unmatched-card select{min-height:44px;min-width:min(100%,220px);flex:1;border:1px solid #cfd7d3;border-radius:6px;padding:8px 10px;background:#fff}
+#hr-root .unmatched-card .hr-btn{min-height:44px}
+#hr-root .hr-btn:disabled{opacity:.55;cursor:not-allowed}
 @media(max-width:760px){
   #hr-root dialog.hr-dlg{width:calc(100% - 20px);max-width:none;margin:0 auto;margin-bottom:0}
+  #hr-root .unmatched-card .unmatched-actions{flex-direction:column;align-items:stretch}
+  #hr-root .unmatched-card select,#hr-root .unmatched-card .hr-btn{width:100%}
 }

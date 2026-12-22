@@ -754,8 +754,25 @@ export class HrStore {
     await this.getEmployee(employeeId);
     const r = await this.pool.query('UPDATE hr_documents SET employee_id=$1 WHERE id=$2 RETURNING *', [employeeId, id]);
     if (!r.rowCount) throw new AppError(404, '找不到文件');
+    await this.pool.query(
+      "UPDATE hr_ocr_reviews SET employee_id=$1, updated_at=now() WHERE document_id=$2 AND status='pending'",
+      [employeeId, id]
+    );
     await this.audit(this.pool, actor, '確認文件配對', employeeId, r.rows[0].category + ' ' + r.rows[0].filename);
     return r.rows[0];
+  }
+
+  async assignOcrReview(id, employeeId, actor) {
+    await this.getEmployee(employeeId);
+    const cur = await this.pool.query('SELECT * FROM hr_ocr_reviews WHERE id=$1', [id]);
+    if (!cur.rowCount) throw new AppError(404, '找不到辨識結果');
+    if (cur.rows[0].status !== 'pending') throw new AppError(400, '這筆辨識已處理');
+    if (cur.rows[0].document_id) await this.bindDocument(cur.rows[0].document_id, employeeId, actor);
+    else {
+      await this.pool.query('UPDATE hr_ocr_reviews SET employee_id=$1, updated_at=now() WHERE id=$2', [employeeId, id]);
+      await this.audit(this.pool, actor, '指定辨識員工', employeeId, cur.rows[0].category);
+    }
+    return this.getOcrReview(id, {reveal: true});
   }
 
   async getDocument(id) {
@@ -1128,20 +1145,26 @@ export class HrStore {
     const packed = packConfirmed(row.category, merged);
     let pii = null;
     let candidate = null;
+    let employeeId = row.employee_id;
+    if (!employeeId && row.document_id) {
+      const doc = await this.getDocument(row.document_id);
+      employeeId = doc.employee_id || null;
+      if (employeeId) await this.pool.query('UPDATE hr_ocr_reviews SET employee_id=$1, updated_at=now() WHERE id=$2', [employeeId, id]);
+    }
     if (row.category === 'resume') {
       const candId = row.candidate_id;
       if (!candId) throw new AppError(400, '這份履歷沒有對應應徵者，無法寫入');
       candidate = await this.applyResumeToCandidate(candId, packed, actor);
     } else {
-      await this.upsertEmployeePii(row.employee_id, packed, row.category);
-      const piiRow = (await this.pool.query('SELECT * FROM hr_employee_pii WHERE employee_id=$1', [row.employee_id])).rows[0];
+      await this.upsertEmployeePii(employeeId, packed, row.category);
+      const piiRow = (await this.pool.query('SELECT * FROM hr_employee_pii WHERE employee_id=$1', [employeeId])).rows[0];
       pii = publicPii(piiRow);
     }
     await this.pool.query(
       "UPDATE hr_ocr_reviews SET status='confirmed', extracted=$2::jsonb, confirmed_at=now(), confirmed_by=$3, updated_at=now() WHERE id=$1",
       [id, JSON.stringify(sealExtracted(row.category, merged)), actor || '']
     );
-    await this.audit(this.pool, actor, '確認文件辨識', row.employee_id || row.candidate_id || id, row.category);
+    await this.audit(this.pool, actor, '確認文件辨識', employeeId || row.candidate_id || id, row.category);
     return {review: await this.getOcrReview(id), pii, candidate};
   }
 
