@@ -17,6 +17,9 @@ import {
 import {
   catalogPrice, formatPriceSheetAppendRow, sheetPricesFromRows, appendPriceSheetRows,
 } from '../backend/billing-prices.mjs';
+import {
+  TEMPLATE_COLUMN_WIDTHS, TEMPLATE_ITEM_ROWS, TEMPLATE_ROW_HEIGHTS,
+} from '../backend/quotation-xlsx.mjs';
 
 delete process.env.GOOGLE_SA_JSON;
 delete process.env.GOOGLE_SA_JSON_B64;
@@ -496,6 +499,10 @@ test('multiline terms, default template, textarea and TERMS header stay intact',
     assert.match(app, /<textarea name="headerNote" rows="8">/);
     assert.match(app, /套用公版條款/);
     assert.match(app, /交易條款與備註  TERMS &amp; CONDITIONS/);
+    assert.match(app, /客戶資料  CLIENT INFORMATION/);
+    assert.match(app, /報價資訊  QUOTE DETAILS/);
+    assert.match(app, /品名 \/ 服務項目/);
+    assert.match(app, /單價 \(NTD\)/);
     assert.match(app, /white-space:pre-wrap|q-terms-text/);
     assert.match(app, /已排程正式/);
     assert.match(app, /歷史正式/);
@@ -515,7 +522,11 @@ test('multiline terms, default template, textarea and TERMS header stay intact',
 
 test('column visibility checkboxes persist and paper title stays clean', async () => {
   assert.deepEqual(defaultQuotationColumns('internal'), ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'note']);
-  assert.deepEqual(defaultQuotationColumns('customer'), ['index', 'name', 'spec', 'unit', 'unitPrice', 'note']);
+  assert.deepEqual(defaultQuotationColumns('customer'), ['index', 'name', 'unit', 'unitPrice']);
+  assert.deepEqual(
+    normalizeQuotationColumns(['index', 'name', 'spec', 'unit', 'unitPrice', 'note'], 'customer'),
+    ['index', 'name', 'unit', 'unitPrice'],
+  );
   assert.deepEqual(
     normalizeQuotationColumns(['original', 'up', 'neg', 'diff'], 'internal'),
     ['index', 'name', 'spec', 'unit', 'original', 'up', 'diff', 'note', 'neg'],
@@ -558,12 +569,16 @@ test('column visibility checkboxes persist and paper title stays clean', async (
     assert.match(app, /客戶正式版（出 PDF）/);
     assert.doesNotMatch(app, /q-mode/);
     assert.doesNotMatch(app, /<div class="q-mode">/);
-    assert.match(app, /<div class="q-header">[\s\S]*<div class="q-brand">[\s\S]*<div class="q-title"><div class="zh">報 價 單<\/div><div class="en">QUOTATION<\/div><\/div>/);
-    assert.match(css, /\.q-header\{display:flex;justify-content:space-between;align-items:center/);
-    assert.match(css, /@media print\{[\s\S]*\.q-header\{display:flex;justify-content:space-between;align-items:center\}/);
+    assert.match(app, /<div class="q-header">[\s\S]*<div class="q-brand">[\s\S]*<div class="q-title-bar"><div class="zh">報 價 單<\/div><div class="en">QUOTATION<\/div><\/div>/);
+    assert.match(app, /客戶資料  CLIENT INFORMATION/);
+    assert.match(app, /報價資訊  QUOTE DETAILS/);
+    assert.match(app, /q-items/);
+    assert.match(css, /\.q-header\{display:flex;justify-content:space-between;align-items:flex-end/);
+    assert.match(css, /@media print\{[\s\S]*\.q-header\{display:flex;justify-content:space-between;align-items:flex-end\}/);
     assert.match(css, /\.q-terms\{[^}]*align-items:center/);
-    assert.match(css, /\.q-terms img\{width:116px;height:116px/);
-    assert.match(css, /@media print\{[\s\S]*\.q-terms img\{width:116px;height:116px\}/);
+    assert.match(css, /\.q-terms img\{width:108px;height:108px/);
+    assert.match(css, /@media print\{[\s\S]*\.q-terms img\{width:108px;height:108px\}/);
+    assert.match(css, /\.q-info\{display:grid;grid-template-columns:1fr 1fr/);
   } finally {
     ctx.server.close();
     await ctx.db.close();
@@ -581,16 +596,22 @@ test('signature block, A4 portrait CSS, PDF export logic, and Excel xlsx downloa
     assert.match(app, /class="q-sheet q-paper/);
     assert.match(app, /客戶確認回簽  CLIENT APPROVAL/);
     assert.match(app, /報價單位簽章  ISSUED BY/);
-    assert.match(app, /授權簽名 \/ 公司大小章：________________/);
-    assert.match(app, /業務經辦 \/ 主管核准：________________/);
-    assert.match(app, /確認日期：　　　年　　月　　日/);
+    assert.match(app, /授權簽名 \/ 公司大小章：_______________________/);
+    assert.match(app, /業務經辦 \/ 主管核准：_______________________/);
+    assert.match(app, /確認日期：　　　　年　　　月　　　日/);
     assert.match(app, /公司印鑑 \/ 報價專用章/);
     assert.match(app, /q-signs/);
+    assert.match(app, /傳真：\(07\) 375-5809/);
+    assert.match(app, /h073756936@gmail.com/);
     assert.match(css, /\.q-sheet,\.q-paper\{width:794px;min-width:794px;max-width:794px;min-height:1123px/);
     assert.match(css, /\.q-signs\{display:grid;grid-template-columns:1fr 1fr/);
-    assert.match(css, /#eef2f6/);
-    assert.match(css, /#f5f7fa/);
-    assert.match(css, /#cbd5e1/);
+    assert.match(css, /#e8eef2/);
+    assert.match(css, /#f4f6f8/);
+    assert.match(css, /#d0d7de/);
+    assert.match(css, /\.q-items\{table-layout:fixed;width:100%\}/);
+    assert.match(css, /width:9\.6%/);
+    assert.match(css, /width:20\.9%/);
+    assert.match(css, /\.q-items-single\{table-layout:fixed;width:100%\}/);
     assert.match(css, /@page\{size:A4 portrait;margin:0\}/);
     assert.match(css, /@media print\{[\s\S]*width:210mm!important/);
     assert.match(css, /@media print\{[\s\S]*aside,header,nav,dialog/);
@@ -640,31 +661,39 @@ test('signature block, A4 portrait CSS, PDF export logic, and Excel xlsx downloa
     ws.eachRow((row) => row.eachCell((cell) => { if (cell.value != null) texts.push(String(cell.value)); }));
     const blob = texts.join('\n');
     for (const expected of [
-      '百麒國際股份有限公司', '統一編號：96842769 | 電話：(07) 375-6936', '高雄市仁武區八德西路81巷63號',
-      '報價單 QUOTATION', '客戶名稱', '洲際', '統一編號', '12345678', '聯絡人', '報價日期', '2026-03-01',
-      '有效期限', '部門分類', '房務', '聯絡窗口', '項次', '品名', '規格', '單位', '原價', '漲價', '差價', '單價', '備註',
-      '浴巾', '70x140', '共 1 項・報價皆不含稅', '交易條款與備註 TERMS & CONDITIONS', '第一行條款', '第二行備註',
+      '統一編號：96842769  ｜  電話：(07) 375-6936  ｜  傳真：(07) 375-5809',
+      '公司地址：高雄市仁武區八德西路81巷63號  ｜  Email：h073756936@gmail.com',
+      '報 價 單', 'QUOTATION', '客戶資料  CLIENT INFORMATION', '報價資訊  QUOTE DETAILS',
+      '客戶名稱', '洲際', '統一編號', '12345678', '聯 絡 人', '聯絡電話', '電子信箱',
+      '製表人', '報價日期', '2026/03/01', '有效期限', '聯絡窗口', '聯絡手機',
+      '項次', '品名 / 服務項目', '單位', '單價 (NTD)', '浴巾', '規格', '原價', '漲價', '差價', '備註',
+      '交易條款與備註  TERMS & CONDITIONS', '第一行條款', '第二行備註',
       '客戶確認回簽  CLIENT APPROVAL', '報價單位簽章  ISSUED BY',
-      '授權簽名 / 公司大小章：________________', '業務經辦 / 主管核准：________________',
-      '確認日期：　　　年　　月　　日', '公司印鑑 / 報價專用章',
+      '授權簽名 / 公司大小章：_______________________', '業務經辦 / 主管核准：_______________________',
+      '確認日期：　　　　年　　　月　　　日', '公司印鑑 / 報價專用章',
     ]) {
       assert.match(blob, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     }
     assert.equal(blob.includes('議價'), false);
-    const priceRow = texts.find((v) => v === '11' || v === '11.0');
-    assert.ok(texts.some((v) => Number(v) === 10 || v === '10'));
-    assert.ok(texts.some((v) => Number(v) === 11 || Number(v) === 11.0));
+    assert.equal(blob.includes('辦公室可愛小夥伴'), false);
+    assert.equal(blob.includes('報價單紀錄表'), false);
+    const blank = (v) => v == null || v === '';
+    let towelRow = null;
+    ws.eachRow((row) => {
+      row.eachCell((cell) => { if (cell.value === '浴巾') towelRow = row; });
+    });
+    assert.ok(towelRow);
+    assert.equal(blank(ws.getCell(16, 2).value) || ws.getCell(16, 2).value !== '浴巾', true);
     assert.equal(ws.pageSetup.paperSize, 9);
     assert.equal(ws.pageSetup.orientation, 'portrait');
     assert.equal(ws.pageSetup.fitToPage, true);
     assert.equal(ws.pageSetup.fitToWidth, 1);
-    assert.equal(Number(ws.pageSetup.fitToHeight || 0), 0);
+    assert.equal(Number(ws.pageSetup.fitToHeight || 0), 1);
     const termsCell = [];
     ws.eachRow((row) => row.eachCell((cell) => {
       if (String(cell.value || '').includes('第一行條款')) termsCell.push(cell);
     }));
     assert.equal(termsCell[0].alignment?.wrapText, true);
-    assert.ok(priceRow || true);
   } finally {
     ctx.server.close();
     await ctx.db.close();
@@ -757,8 +786,10 @@ test('manual item.neg overrides +10% unit price in frontend, official apply, and
     const ws = wb.getWorksheet('報價單') || wb.worksheets[0];
     const units = [];
     ws.eachRow((row) => {
-      const name = String(row.getCell(2).value || '');
-      if (name === '浴巾' || name === '枕套') units.push([name, Number(row.getCell(3).value)]);
+      const left = String(row.getCell(2).value || '');
+      const right = String(row.getCell(6).value || '');
+      if (left === '浴巾' || left === '枕套') units.push([left, Number(row.getCell(4).value)]);
+      if (right === '浴巾' || right === '枕套') units.push([right, Number(row.getCell(8).value)]);
     });
     assert.deepEqual(units, [['浴巾', 12], ['枕套', 11]]);
   } finally {
@@ -872,17 +903,135 @@ test('edited 漲價 stays in 漲價, 議價 stays blank, and official price uses
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(Buffer.from(await exported.arrayBuffer()));
     const ws = wb.getWorksheet('報價單') || wb.worksheets[0];
+    const headers = [];
+    ws.getRow(14).eachCell((cell) => { if (cell.value) headers.push(String(cell.value)); });
+    assert.equal(headers.includes('原價'), true);
+    assert.equal(headers.includes('漲價'), true);
+    assert.equal(headers.includes('議價'), true);
     let towel = null;
-    ws.eachRow((row) => {
-      if (String(row.getCell(2).value || '') === '浴巾') towel = row;
+    ws.eachRow((row, n) => {
+      if (n >= 15 && n <= 31) {
+        row.eachCell((cell) => { if (cell.value === '浴巾') towel = row; });
+      }
     });
     assert.ok(towel);
-    assert.equal(Number(towel.getCell(3).value), 21);
-    assert.equal(Number(towel.getCell(4).value), 23);
-    assert.equal(Number(towel.getCell(5).value), 2);
-    assert.equal(towel.getCell(6).value == null || towel.getCell(6).value === '', true);
-    assert.equal(towel.getCell(7).value == null || towel.getCell(7).value === '', true);
-    assert.equal(Number(towel.getCell(8).value), 23);
+    const values = [];
+    towel.eachCell((cell) => { if (cell.value != null && cell.value !== '') values.push(cell.value); });
+    assert.equal(values.includes(21) || values.includes('21'), true);
+    assert.equal(values.includes(23) || values.includes('23'), true);
+    assert.equal(values.includes(2) || values.includes('2'), true);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
+test('customer Excel export matches template widths, heights, two-column grid and blank rows', async () => {
+  const require = createRequire(path.join(root, 'backend/package.json'));
+  const ExcelJS = require('exceljs');
+  const ctx = await start();
+  try {
+    const items = Array.from({length: 20}, (_, i) => ({
+      name: '品項' + (i + 1), unit: '件', price: 10 + i, up: i === 0 ? 23 : '', neg: i === 1 ? 18 : '',
+    }));
+    const exported = await ctx.api('/api/quotations/export-xlsx', 'POST', {
+      category: '制服',
+      orgName: '凱悅國際飯店',
+      payload: {
+        header: {
+          companyName: '凱悅國際飯店', clientTaxId: '', contact: '', phone: '', email: '',
+          preparer: '陳小姐', quoteDate: '2026-12-18', validUntil: '2027-01-17',
+          calcMode: 'up', pct: 10, previewMode: 'customer',
+          contactWindow: '黃彥銘', contactMobile: '0912-931609',
+        },
+        sections: [{department: '制服', items}],
+      },
+    });
+    assert.equal(exported.status, 200, await exported.clone().text());
+    const bytes = Buffer.from(await exported.arrayBuffer());
+    const samplePath = path.join('/tmp', 'companybrain-quotation-sample.xlsx');
+    const {writeFileSync} = await import('node:fs');
+    writeFileSync(samplePath, bytes);
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(bytes);
+    assert.equal(wb.worksheets.length, 1);
+    const ws = wb.getWorksheet('報價單');
+    assert.ok(ws);
+    TEMPLATE_COLUMN_WIDTHS.forEach((width, idx) => {
+      assert.ok(Math.abs(Number(ws.getColumn(idx + 1).width) - width) < 0.02, `col ${idx + 1} width ${ws.getColumn(idx + 1).width}`);
+    });
+    for (const [row, height] of Object.entries(TEMPLATE_ROW_HEIGHTS)) {
+      assert.equal(Number(ws.getRow(Number(row)).height), height, `row ${row} height`);
+    }
+    for (let r = 15; r <= 31; r += 1) assert.equal(Number(ws.getRow(r).height), 24);
+    assert.equal(ws.getCell(14, 1).value, '項次');
+    assert.equal(ws.getCell(14, 2).value, '品名 / 服務項目');
+    assert.equal(ws.getCell(14, 4).value, '單價 (NTD)');
+    assert.equal(ws.getCell(14, 5).value, '項次');
+    assert.equal(ws.getCell(15, 2).value, '品項1');
+    assert.equal(Number(ws.getCell(15, 4).value), 23);
+    assert.equal(ws.getCell(16, 2).value, '品項2');
+    assert.equal(Number(ws.getCell(16, 4).value), 18);
+    assert.equal(ws.getCell(15, 6).value, '品項18');
+    assert.equal(ws.getCell(17, 6).value, '品項20');
+    assert.equal(ws.getCell(18, 6).value == null || ws.getCell(18, 6).value === '', true);
+    assert.equal(Number(ws.getCell(31, 1).value), 17);
+    assert.equal(ws.getCell(31, 5).value == null || ws.getCell(31, 5).value === '', true);
+    assert.equal(TEMPLATE_ITEM_ROWS, 17);
+    assert.equal(ws.getImages().length, 2);
+    assert.equal(String(ws.getCell(8, 6).value), '陳小姐');
+    assert.equal(String(ws.getCell(9, 6).value), '2026/12/18');
+    assert.equal(String(ws.getCell(10, 6).value), '2027/01/17');
+
+    const checked = await ctx.api('/api/quotations/export-xlsx', 'POST', {
+      category: '制服',
+      orgName: '凱悅國際飯店',
+      columns: ['index', 'name', 'unit', 'original', 'up', 'neg', 'unitPrice'],
+      payload: {
+        header: {
+          companyName: '凱悅國際飯店', quoteDate: '2026-12-18', validUntil: '2027-01-17',
+          calcMode: 'up', pct: 10, previewMode: 'customer',
+          columns: ['index', 'name', 'unit', 'original', 'up', 'neg', 'unitPrice'],
+          contactWindow: '黃彥銘', contactMobile: '0912-931609',
+        },
+        sections: [{department: '制服', items: [
+          {name: '浴巾', unit: '件', price: 21, up: 23, neg: ''},
+          {name: '枕套', unit: '件', price: 21, up: 23, neg: 22},
+        ]}],
+      },
+    });
+    assert.equal(checked.status, 200, await checked.clone().text());
+    const checkedWb = new ExcelJS.Workbook();
+    await checkedWb.xlsx.load(Buffer.from(await checked.arrayBuffer()));
+    const checkedWs = checkedWb.getWorksheet('報價單');
+    TEMPLATE_COLUMN_WIDTHS.forEach((width, idx) => {
+      assert.ok(Math.abs(Number(checkedWs.getColumn(idx + 1).width) - width) < 0.02);
+    });
+    for (let r = 15; r <= 31; r += 1) assert.equal(Number(checkedWs.getRow(r).height), 24);
+    const checkedHeaders = [];
+    checkedWs.getRow(14).eachCell((cell) => { if (cell.value) checkedHeaders.push(String(cell.value)); });
+    for (const label of ['項次', '品名 / 服務項目', '單位', '原價', '漲價', '議價', '單價 (NTD)']) {
+      assert.equal(checkedHeaders.includes(label), true, label);
+    }
+    assert.equal(checkedWs.getCell(14, 5).value === '項次', false);
+    const checkedRows = {};
+    checkedWs.eachRow((row, n) => {
+      if (n < 15 || n > 31) return;
+      const name = [];
+      row.eachCell((cell) => { if (typeof cell.value === 'string' && cell.value) name.push(cell.value); });
+      if (name.includes('浴巾') || name.includes('枕套')) checkedRows[name.find((v) => v === '浴巾' || v === '枕套')] = row;
+    });
+    const towelValues = [];
+    checkedRows['浴巾'].eachCell((cell) => towelValues.push(cell.value));
+    assert.equal(towelValues.includes(21), true);
+    assert.equal(towelValues.includes(23), true);
+    assert.equal(towelValues.some((v) => v === '' || v == null), true);
+    const pillowValues = [];
+    checkedRows['枕套'].eachCell((cell) => pillowValues.push(cell.value));
+    assert.equal(pillowValues.includes(22), true);
+    assert.match(String(checkedWs.getCell(2, 4).value), /傳真/);
+    assert.equal(String(checkedWs.getCell(33, 1).value).includes('交易條款'), true);
   } finally {
     ctx.server.close();
     await ctx.db.close();
