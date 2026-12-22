@@ -5,6 +5,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
+import {cp, mkdir, mkdtemp, rm, symlink} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {spawnSync} from 'node:child_process';
 import vm from 'node:vm';
 import {Store} from '../backend/store.mjs';
 import {createHandler} from '../backend/app.mjs';
@@ -1035,6 +1038,100 @@ test('customer Excel export matches template widths, heights, two-column grid an
   } finally {
     ctx.server.close();
     await ctx.db.close();
+  }
+});
+
+test('production container layout embeds quotation logo and QR in Excel', async () => {
+  const dockerfile = readFileSync(path.join(root, 'backend/Dockerfile'), 'utf8');
+  const deploy = readFileSync(path.join(root, 'scripts/nas-auto-deploy.py'), 'utf8');
+  assert.match(dockerfile, /COPY public \.\/public/);
+  assert.match(deploy, /public\/quotation-logo\.jpg/);
+  assert.match(deploy, /public\/quotation-qr\.png/);
+  assert.equal(readFileSync(path.join(root, 'public/quotation-logo.jpg')).subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])), true);
+  assert.equal(readFileSync(path.join(root, 'public/quotation-qr.png')).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), true);
+
+  const app = readFileSync(path.join(root, 'public/quotation-app.js'), 'utf8');
+  const assets = readFileSync(path.join(root, 'public/quotation-assets.js'), 'utf8');
+  assert.match(app, /assets\.logo/);
+  assert.match(app, /assets\.qr/);
+  assert.match(assets, /logo:"data:image\/jpeg;base64,/);
+  assert.match(assets, /qr:"data:image\/png;base64,/);
+  assert.doesNotMatch(app, /quotation-logo\.jpg|quotation-qr\.png/);
+
+  const layout = await mkdtemp(path.join(tmpdir(), 'quote-prod-'));
+  try {
+    await mkdir(path.join(layout, 'public'));
+    const {readdirSync} = await import('node:fs');
+    for (const name of readdirSync(path.join(root, 'backend'))) {
+      if (name.endsWith('.mjs')) await cp(path.join(root, 'backend', name), path.join(layout, name));
+    }
+    await symlink(path.join(root, 'backend/node_modules'), path.join(layout, 'node_modules'));
+    // Current NAS allowlist copies quotation-assets.js, not the image files.
+    await cp(path.join(root, 'public/quotation-assets.js'), path.join(layout, 'public/quotation-assets.js'));
+
+    const runExport = (columns) => {
+      const script = `
+        import {writeFileSync} from 'node:fs';
+        import {buildQuotationXlsx} from ${JSON.stringify(path.join(layout, 'quotation-xlsx.mjs'))};
+        const built = await buildQuotationXlsx({
+          category: '制服',
+          orgName: '示意飯店',
+          columns: ${JSON.stringify(columns)},
+          payload: {
+            header: {companyName: '示意飯店', quoteDate: '2026-12-22', calcMode: 'up', pct: 10, previewMode: 'customer', columns: ${JSON.stringify(columns)}},
+            sections: [{department: '制服', items: [
+              {name: '浴巾', unit: '件', price: 21, up: 23, neg: ''},
+              {name: '枕套', unit: '件', price: 21, up: 23, neg: 22},
+            ]}],
+          },
+        });
+        writeFileSync(${JSON.stringify(path.join(layout, 'out.xlsx'))}, built.buffer);
+        console.log(JSON.stringify({split: built.split, lastCol: built.lastCol}));
+      `;
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {encoding: 'utf8'});
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      return JSON.parse(result.stdout);
+    };
+
+    const require = createRequire(path.join(root, 'backend/package.json'));
+    const ExcelJS = require('exceljs');
+    const logo = readFileSync(path.join(root, 'public/quotation-logo.jpg'));
+    const qr = readFileSync(path.join(root, 'public/quotation-qr.png'));
+
+    for (const columns of [
+      ['index', 'name', 'unit', 'unitPrice'],
+      ['index', 'name', 'unit', 'original', 'up', 'neg', 'unitPrice'],
+    ]) {
+      const meta = runExport(columns);
+      assert.equal(meta.split, columns.length === 4);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.readFile(path.join(layout, 'out.xlsx'));
+      const ws = wb.getWorksheet('報價單');
+      const images = ws.getImages();
+      assert.equal(images.length, 2, columns.join(','));
+      const media = wb.model.media || [];
+      const buffers = media.map((item) => Buffer.from(item.buffer));
+      assert.equal(buffers.some((buf) => buf.equals(logo)), true);
+      assert.equal(buffers.some((buf) => buf.equals(qr)), true);
+      TEMPLATE_COLUMN_WIDTHS.forEach((width, idx) => {
+        assert.ok(Math.abs(Number(ws.getColumn(idx + 1).width) - width) < 0.02);
+      });
+      assert.equal(Number(ws.getRow(15).height), 24);
+      const logoRange = images.find((image) => image.range?.tl?.nativeCol === 0 || image.range?.tl?.col < 1);
+      const qrRange = images.find((image) => (image.range?.tl?.col ?? 0) > 4);
+      assert.ok(logoRange, 'logo sits at the top left');
+      assert.ok(qrRange, 'QR sits by the terms block');
+    }
+
+    await rm(path.join(layout, 'public/quotation-assets.js'));
+    const missing = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import {buildQuotationXlsx} from ${JSON.stringify(path.join(layout, 'quotation-xlsx.mjs'))};
+      await buildQuotationXlsx({payload: {header: {companyName: '示意飯店'}, sections: [{items: [{name: '浴巾', price: 21}]}]}});
+    `], {encoding: 'utf8'});
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /缺少公司標誌/);
+  } finally {
+    await rm(layout, {recursive: true, force: true});
   }
 });
 

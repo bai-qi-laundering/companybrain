@@ -64,5 +64,10 @@ public repository.
   review/update, rather than silently replacing local NAS settings.
 - The updater itself is **not self-updating**. Replace it intentionally after
   reviewing changes to its logic.
+- Quotation Excel images `public/quotation-logo.jpg` and `public/quotation-qr.png`
+  are on the allowlist. The NAS copy of this script must be replaced before a
+  deploy that expects those files in the image. Excel export can also read the
+  same images from `public/quotation-assets.js`, which the current allowlist
+  already copies.
 - `settings.env` is the source of truth; existing `scripts/apply.sh`
   overwrites `.env` from `settings.env`.
