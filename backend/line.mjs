@@ -2,7 +2,7 @@ import {parseTaskCommand} from './tasks.mjs';
 import {createHmac,timingSafeEqual,createHash,randomUUID} from 'node:crypto';
 import {AppError,validateState,normalizeDraft,taskHistory} from './domain.mjs';
 import {AssistantStore} from './assistant-store.mjs';
-import {understand,describeMedia,answerQuestion,expirySummary,expiryText,taipeiDay,taipeiHour} from './assistant.mjs';
+import {understand,describeMedia,answerQuestion,layoutRecords,expirySummary,expiryText,taipeiDay,taipeiHour} from './assistant.mjs';
 import {cameraPhotoCommand,cameraBindCommand,pendingPhotoHeader} from './camera-routing.mjs';
 const digest=s=>createHash('sha256').update(s).digest('hex');
 export function validSignature(raw,signature,secret){if(!secret||typeof signature!=='string')return false;const a=Buffer.from(createHmac('sha256',secret).update(raw).digest('base64')),b=Buffer.from(signature);return a.length===b.length&&timingSafeEqual(a,b);}
@@ -12,7 +12,7 @@ export const LINE_TEXT_LIMIT=5000;
 export const LINE_MESSAGE_LIMIT=5;
 /** Split on line boundaries so a 查看照片 URL is never cut. LINE allows 5 texts, each at most 5000 characters. */
 export function lineMessages(text){
- const clean=cleanLineReply(text);
+ const clean=cleanLineReply(layoutRecords(text));
  if(!clean)return [];
  const chunks=[];
  let buf='';

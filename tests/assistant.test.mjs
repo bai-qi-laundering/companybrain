@@ -271,3 +271,20 @@ test('LINE keeps every equipment photo link after stripping and splits long repl
  assert.equal(calls,1);
  assert.equal(f.messages.at(-1).messages[0].text.includes('https://'),false);
 });
+
+test('every assistant reply puts each ；-joined item on its own line',async()=>{
+ const {layoutRecords,finishAnswer,catalogPriceAnswer}=await import('../backend/assistant.mjs');
+ const raw='資料庫紀錄中，ICC設備的故障與維修紀錄包含：2026-12-22發生卡良一枕套4，狀態已修復，技術員為日卜大，照片：無；2026-12-21發生卡好地方枕套7，狀態已修復，技術員為日卜大，照片：無；2026-12-15發生良一兩條枕套卡住鐵片，狀態待修，技術員為日卜大，照片：無。';
+ const want='資料庫紀錄中，ICC設備的故障與維修紀錄包含：\n2026-12-22發生卡良一枕套4，狀態已修復，技術員為日卜大，照片：無；\n2026-12-21發生卡好地方枕套7，狀態已修復，技術員為日卜大，照片：無；\n2026-12-15發生良一兩條枕套卡住鐵片，狀態待修，技術員為日卜大，照片：無。';
+ assert.equal(layoutRecords(raw),want);
+ assert.equal(layoutRecords(want),want,'already laid out text stays the same');
+ assert.equal(finishAnswer(raw),want);
+ assert.equal(layoutRecords('資料庫紀錄\n1. 希爾頓：枕套 $5；床單 $12；浴巾 $8'),'資料庫紀錄\n1. 希爾頓：\n   枕套 $5；\n   床單 $12；\n   浴巾 $8');
+ assert.equal(layoutRecords('枕套：5元；床單：12元'),'枕套：5元；\n床單：12元');
+ const plain='資料庫紀錄\n報到日：2026-12-01，下午 14:30 報到。';
+ assert.equal(layoutRecords(plain),plain);
+ assert.equal(layoutRecords('照片\nhttps://x.test/a;b'),'照片\nhttps://x.test/a;b');
+ const state={organizations:[{name:'希爾頓',kind:'飯店',prices:[['枕套','5'],['大枕套','7']],priceNotes:''}]};
+ const price=catalogPriceAnswer('希爾頓枕套多少錢',state);
+ if(price)assert.ok(!/；\S/u.test(layoutRecords(price)));
+});
