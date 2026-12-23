@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fail-closed CompanyBrain pull deploy. Run on the NAS with docker access."""
+import hashlib
 import io
 import json
 import os
@@ -25,6 +26,10 @@ FILES = ("backend/garment-notify.mjs", "backend/app.mjs", "backend/assistant.mjs
          "backend/inbox.mjs", "backend/inbox-routes.mjs", "backend/inbox-resign.mjs", "backend/directory-migrate.mjs", "backend/finance-excel/sheet_values.py",
          "backend/equipment-client.mjs", "backend/equipment-repairs.mjs", "backend/equipment-routes.mjs",
          "backend/hr-store.mjs", "backend/hr-routes.mjs", "backend/hr-salary-import.mjs",
+         "backend/hr-ocr.mjs", "backend/hr-docs.mjs", "backend/hr-arrival.mjs", "backend/hr-crypto.mjs", "backend/hr-ids.mjs",
+         "backend/hr-leave.mjs", "backend/hr-purge.mjs", "backend/hr-twid.mjs", "backend/hr-sheet-newcomers.mjs",
+         "backend/hr-sheet-sync.mjs", "backend/hr-sheet-write.mjs", "backend/http-send.mjs", "backend/search.mjs",
+         "backend/hr-excel/cli.py", "backend/hr-excel/leave_excel.py", "backend/hr-excel/recruitment_excel.py",
          "backend/quotations.mjs", "backend/quotation-routes.mjs", "backend/quotation-xlsx.mjs", "backend/billing-prices.mjs", "scripts/import-quotations.mjs",
          "public/hr-app.js", "public/hr.css", "public/finance-app.js", "public/inbox-app.js", "public/repairs-app.js",
          "public/quotation-app.js", "public/quotation.css", "public/quotation-assets.js", "public/quotation-logo.jpg", "public/quotation-qr.png", "public/html2canvas.min.js", "public/jspdf.umd.min.js",
@@ -42,6 +47,10 @@ OVERRIDE_TEXT = """services:
       EQUIPMENT_API_URL: ${EQUIPMENT_API_URL:-}
       EQUIPMENT_API_KEY: ${EQUIPMENT_API_KEY:-}
 """
+
+def deployed_marker(head):
+    """Commit plus file list, so adding a file to FILES redeploys the same commit once."""
+    return head + " " + hashlib.sha256("\n".join(FILES).encode()).hexdigest()[:12]
 
 def api(url):
     req = urllib.request.Request(url, headers={
@@ -112,7 +121,7 @@ def main():
     if not approved:
         print("Main HEAD has no successful CI run; no deployment")
         return
-    if STATE.exists() and STATE.read_text().strip() == head:
+    if STATE.exists() and STATE.read_text().strip() == deployed_marker(head):
         print("Already deployed:", head[:12])
         return
     print("CI verified for", head[:12], "preparing rollback backup")
@@ -157,7 +166,7 @@ def main():
             compose("up", "-d", "--build", "--no-deps", "app")
             if not wait_healthy():
                 raise RuntimeError("New app did not become healthy")
-            STATE.write_text(head + "\n")
+            STATE.write_text(deployed_marker(head) + "\n")
             print("Deployment healthy:", head[:12])
         except Exception:
             print("Deploy failed; restoring application files", file=sys.stderr)

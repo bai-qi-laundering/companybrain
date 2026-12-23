@@ -208,6 +208,8 @@ export class HrStore {
     await this.setSettingIfAbsent('salaryImport', DEFAULT_SALARY_IMPORT);
     await this.pool.query('ALTER TABLE hr_documents ADD COLUMN IF NOT EXISTS candidate_id text REFERENCES hr_candidates(id)');
     await this.pool.query('ALTER TABLE hr_ocr_reviews ADD COLUMN IF NOT EXISTS candidate_id text REFERENCES hr_candidates(id)');
+    await this.pool.query('ALTER TABLE hr_ocr_reviews ADD COLUMN IF NOT EXISTS source_size bigint');
+    await this.pool.query('ALTER TABLE hr_ocr_reviews ADD COLUMN IF NOT EXISTS source_mtime bigint');
     await this.pool.query('CREATE INDEX IF NOT EXISTS hr_docs_cand ON hr_documents(candidate_id)');
     await this.pool.query('CREATE INDEX IF NOT EXISTS hr_ocr_reviews_cand ON hr_ocr_reviews(candidate_id, status)');
   }
@@ -298,7 +300,11 @@ export class HrStore {
       ...settings,
       leaveYears: years,
       leaveEntries: [],
-      ocrReviews: ocrReviews.rows.map((r) => mapOcrReview(r, {reveal: r.status === 'pending'})),
+      // Recognized values are only sent when one employee is opened (profileState).
+      ocrReviews: ocrReviews.rows.map((r) => {
+        const owner = r.employee_id || (r.candidate_id ? null : docs.find((d) => d.id === r.document_id)?.employeeId) || null;
+        return {...mapOcrReview(r), employeeId: owner, extracted: {}};
+      }),
       ocr: {geminiConfigured: false, piiKeyConfigured: hasPiiKey()},
       jobTitles,
       leaveExpiryReminders: endingSoon(years, today(), 60).map((y) => {
@@ -387,6 +393,8 @@ export class HrStore {
     const list = emp
       ? [emp, ...full.employees.filter((e) => e.id !== id).map((e) => ({id: e.id, name: e.name, department: e.department, job: e.job, arrivalDate: e.arrivalDate, departureDate: e.departureDate}))]
       : full.employees;
+    // A review can predate the pairing of its document, so follow the document's owner too.
+    const ownDocs = new Set(full.documents.filter((d) => d.employeeId === id).map((d) => d.id));
     return {
       ...full,
       view: 'profile',
@@ -396,7 +404,9 @@ export class HrStore {
       salaries: full.salaries.filter((s) => s.employeeId === id),
       leaveYears: full.leaveYears.filter((y) => y.employeeId === id),
       leaveEntries: full.leaveEntries.filter((e) => e.employeeId === id),
-      ocrReviews: (full.ocrReviews || []).filter((r) => r.employeeId === id),
+      ocrReviews: (full.ocrReviews || [])
+        .filter((r) => r.employeeId === id || (!r.employeeId && !r.candidateId && ownDocs.has(r.documentId)))
+        .map((r) => ({...r, employeeId: id})),
       candidates: [],
       recruitmentEvents: [],
       leaveExcel: [],
@@ -1111,10 +1121,18 @@ export class HrStore {
   async insertOcrReview({documentId, employeeId, candidateId, category, extracted, status = 'pending', skipReason} = {}, actor) {
     const id = newId('OCR-');
     const sealed = sealExtracted(category, extracted || {});
+    const doc = documentId ? (await this.pool.query('SELECT size, mtime FROM hr_documents WHERE id=$1', [documentId])).rows[0] : null;
+    // A newer reading of the same file replaces the unconfirmed one.
+    if (documentId) {
+      await this.pool.query(
+        "UPDATE hr_ocr_reviews SET status='dismissed', updated_at=now() WHERE document_id=$1 AND category=$2 AND status='pending'",
+        [documentId, category]
+      );
+    }
     await this.pool.query(
-      `INSERT INTO hr_ocr_reviews(id, document_id, employee_id, candidate_id, category, status, extracted, skip_reason)
-       VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8)`,
-      [id, documentId || null, employeeId || null, candidateId || null, category, status, JSON.stringify(sealed), skipReason || null]
+      `INSERT INTO hr_ocr_reviews(id, document_id, employee_id, candidate_id, category, status, extracted, skip_reason, source_size, source_mtime)
+       VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)`,
+      [id, documentId || null, employeeId || null, candidateId || null, category, status, JSON.stringify(sealed), skipReason || null, doc?.size ?? null, doc?.mtime ?? null]
     );
     if (actor) await this.audit(this.pool, actor, '文件辨識待確認', employeeId || candidateId || documentId || id, category);
     return this.getOcrReview(id, {reveal: true});
@@ -1153,8 +1171,9 @@ export class HrStore {
     }
     if (row.category === 'resume') {
       const candId = row.candidate_id;
-      if (!candId) throw new AppError(400, '這份履歷沒有對應應徵者，無法寫入');
-      candidate = await this.applyResumeToCandidate(candId, packed, actor);
+      if (candId) candidate = await this.applyResumeToCandidate(candId, packed, actor);
+      else if (employeeId) pii = (await this.applyResumeToEmployee(employeeId, packed, actor)).pii;
+      else throw new AppError(400, '這份履歷沒有對應的員工或應徵者，無法寫入');
     } else {
       await this.upsertEmployeePii(employeeId, packed, row.category);
       const piiRow = (await this.pool.query('SELECT * FROM hr_employee_pii WHERE employee_id=$1', [employeeId])).rows[0];
@@ -1182,6 +1201,18 @@ export class HrStore {
     return this.upsertCandidate(candidateId, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined && v !== '')), actor);
   }
 
+
+  /** 學歷、經歷、住址以履歷為準；電話、生日、身分證字號只補空白，不蓋掉員工檔已有的資料。 */
+  async applyResumeToEmployee(employeeId, packed, actor) {
+    const emp = await this.getEmployee(employeeId);
+    const pii = (await this.getEmployeePii(employeeId)) || {};
+    const patch = {};
+    for (const k of ['education', 'experience', 'address']) if (packed[k]) patch[k] = packed[k];
+    if (packed.phone && !emp.phone) patch.phone = packed.phone;
+    if (packed.birthDate && !pii.birthDate) patch.birthDate = packed.birthDate;
+    if (packed.nationalId && !pii.nationalId && !pii.nationalIdMask && hasPiiKey()) patch.nationalId = packed.nationalId;
+    return this.upsertEmployee(employeeId, patch, actor);
+  }
 
   async listRecruitmentPurgePlan() {
     const cands = (await this.pool.query('SELECT id, payload, revision, created_at, updated_at FROM hr_candidates ORDER BY id')).rows;
@@ -1409,6 +1440,8 @@ function mapOcrReview(row, {reveal = false} = {}) {
     status: row.status,
     extracted,
     skipReason: row.skip_reason || '',
+    sourceSize: row.source_size == null ? null : Number(row.source_size),
+    sourceMtime: row.source_mtime == null ? null : Number(row.source_mtime),
     created: row.created_at,
     confirmedAt: row.confirmed_at,
     confirmedBy: row.confirmed_by || '',
@@ -1560,7 +1593,7 @@ function pickEmp(data, prev = {}) {
   const o = {...prev};
   for (const k of EMP_FIELDS) {
     const v = data[k] == null ? (prev[k] == null ? '' : prev[k]) : data[k];
-    o[k] = v == null ? '' : String(v).slice(0, k === 'notes' || k === 'lineId' ? 4000 : 200);
+    o[k] = v == null ? '' : String(v).slice(0, ['notes', 'lineId', 'education', 'experience'].includes(k) ? 4000 : 200);
   }
   if (!PAY_TYPES.includes(o.payType)) o.payType = o.employmentType === '兼職' || o.employmentType === '時薪' ? '兼職' : (o.payType || '正職');
   if (!PAYMENT_METHODS.includes(o.paymentMethod)) o.paymentMethod = o.paymentMethod || '匯款';

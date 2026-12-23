@@ -12,6 +12,7 @@ import {openPglite} from '../scripts/pglite-pool.mjs';
 import {prepareDocFolders} from '../scripts/seed-hr.mjs';
 import {scanFolders, suggestEmployeesForDoc} from '../backend/hr-docs.mjs';
 import {batchScanDocuments} from '../backend/hr-ocr.mjs';
+import {readdir, utimes} from 'node:fs/promises';
 
 delete process.env.GOOGLE_SA_JSON; delete process.env.GOOGLE_SA_JSON_B64; delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
 process.env.HR_SHEET_WRITE = 'off';
@@ -245,7 +246,11 @@ test('employee page keeps scan controls, unmatched pairing, and longer NAS timeo
   const js = await readFile(new URL('../public/hr-app.js', import.meta.url), 'utf8');
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   const css = await readFile(new URL('../public/hr.css', import.meta.url), 'utf8');
-  assert.match(js, /未配對文件／待確認辨識/);
+  assert.match(js, /待辨識確認員工（/);
+  assert.match(js, /staffView === 'docs' \? unmatchedSectionHtml\(\)/);
+  assert.match(js, /if \(!staffView\) return '';/);
+  assert.doesNotMatch(js, /pill warn">待確認辨識/);
+  assert.doesNotMatch(js, /data-unmatched-ocr=/);
   assert.match(js, /scanBusy/);
   assert.match(js, /data-act="scan"/);
   assert.match(js, /正在掃描或辨識文件/);
@@ -256,4 +261,96 @@ test('employee page keeps scan controls, unmatched pairing, and longer NAS timeo
   assert.match(html, /\/ocr\/batch'\)\?1200000/);
   assert.match(css, /unmatched-card/);
   assert.match(css, /max-width:760px/);
+});
+
+test('a resume uploaded to an existing employee can be confirmed into that employee', async () => {
+  const prev = process.env.HR_PII_KEY;
+  process.env.HR_PII_KEY = 'ab'.repeat(32);
+  const ctx = await start();
+  try {
+    await ctx.api('/api/hr/employees', 'POST', {
+      id: 'W113', name: '吳佩珊', department: '洗滌', job: '洗滌人員', employmentType: '正職', arrivalDate: '2020-01-01', phone: '0911000111',
+    });
+    await ctx.hr.insertDocument({
+      id: 'D-resume', category: 'resume', relativePath: 'r.pdf', filename: 'r.pdf', size: 8, mtime: 1000, available: true, employeeId: 'W113', suggestions: [],
+    }, null);
+    const experience = '洗衣廠作業員'.repeat(60);
+    const extracted = {name: '吳佩珊', phone: '0922000222', birthDate: '1991-02-03', nationalId: 'A123456789', address: '高雄市', education: '高雄科技大學 企管系', experience, warnings: []};
+    const review = await ctx.hr.insertOcrReview({documentId: 'D-resume', employeeId: 'W113', category: 'resume', extracted}, 'test');
+    const res = await ctx.api('/api/hr/ocr-reviews/' + review.id + '/confirm', 'POST', extracted);
+    assert.equal(res.status, 200, await res.clone().text());
+    const emp = await ctx.hr.getEmployee('W113');
+    assert.equal(emp.education, '高雄科技大學 企管系');
+    assert.equal(emp.experience, experience);
+    assert.equal(emp.address, '高雄市');
+    assert.equal(emp.phone, '0911000111', 'an existing phone is kept');
+    assert.equal(emp.job, '洗滌人員');
+    assert.equal((await ctx.hr.getEmployeePii('W113')).birthDate, '1991-02-03');
+  } finally {
+    if (prev == null) delete process.env.HR_PII_KEY;
+    else process.env.HR_PII_KEY = prev;
+    await stop(ctx);
+  }
+});
+
+test('batch OCR reads a file again only after it was replaced under the same name', async () => {
+  const ctx = await start();
+  try {
+    await ctx.api('/api/hr/employees', 'POST', {
+      id: 'F114', name: '林佳蓉', department: '摺疊', job: '作業員', employmentType: '正職', arrivalDate: '2020-01-01',
+    });
+    const file = path.join(process.env.NAS_IDENTITY_PATH, '林佳蓉.jpg');
+    await writeFile(file, Buffer.from('old-photo'));
+    let name = '第一次';
+    const run = () => batchScanDocuments({
+      hr: ctx.hr, config: {key: 'test-key', model: 'model'}, actor: 'test', categories: ['identity'],
+      extract: async () => ({name, nationalId: '', birthDate: '1990-01-02', warnings: []}),
+    });
+    assert.equal((await run()).pending, 1);
+    assert.equal((await run()).pending, 0, 'an unchanged file is not read twice');
+    name = '第二次';
+    await writeFile(file, Buffer.from('new-photo-bytes'));
+    await utimes(file, new Date(), new Date(Date.now() + 5000));
+    assert.equal((await run()).pending, 1);
+    const pending = (await ctx.hr.state()).ocrReviews.filter((r) => r.status === 'pending');
+    assert.equal(pending.length, 1, 'the newer reading replaces the old one');
+    assert.equal(pending[0].extracted.name, '第二次');
+  } finally {
+    await stop(ctx);
+  }
+});
+
+test('recognized values stay out of the employee list and show only on that employee', async () => {
+  const ctx = await start();
+  try {
+    for (const [id, name] of [['W113', '吳佩珊'], ['F114', '林佳蓉']]) {
+      await ctx.api('/api/hr/employees', 'POST', {id, name, department: '洗滌', job: '洗滌人員', employmentType: '正職', arrivalDate: '2020-01-01'});
+    }
+    await ctx.hr.insertDocument({
+      id: 'D-late', category: 'bank', relativePath: 'p.jpg', filename: 'p.jpg', size: 8, mtime: 1000, available: true, suggestions: [],
+    }, null);
+    // Recognized before the file had an owner, then paired by a later folder scan.
+    await ctx.hr.insertOcrReview({documentId: 'D-late', category: 'bank', extracted: {branch: '機密分行', warnings: []}}, 'test');
+    await ctx.hr.insertDocument({
+      id: 'D-late', category: 'bank', relativePath: 'p.jpg', filename: 'p.jpg', size: 8, mtime: 1000, available: true, employeeId: 'W113', suggestions: [],
+    }, null);
+    const staff = await (await ctx.api('/api/hr/state?view=staff')).json();
+    assert.ok(!JSON.stringify(staff).includes('機密分行'));
+    assert.deepEqual(staff.ocrReviews.map((r) => r.employeeId), ['W113'], 'the menu can still list who is waiting');
+    const own = await (await ctx.api('/api/hr/state?view=profile&id=W113')).json();
+    assert.equal(own.ocrReviews.length, 1);
+    assert.equal(own.ocrReviews[0].extracted.branch, '機密分行');
+    assert.equal(own.ocrReviews[0].employeeId, 'W113');
+    const other = await (await ctx.api('/api/hr/state?view=profile&id=F114')).json();
+    assert.equal(other.ocrReviews.length, 0);
+  } finally {
+    await stop(ctx);
+  }
+});
+
+test('NAS auto-deploy copies every backend module, so a merged fix cannot be left behind', async () => {
+  const script = await readFile(new URL('../scripts/nas-auto-deploy.py', import.meta.url), 'utf8');
+  const modules = (await readdir(new URL('../backend/', import.meta.url))).filter((f) => f.endsWith('.mjs'));
+  const missing = modules.filter((f) => !script.includes('"backend/' + f + '"'));
+  assert.deepEqual(missing, []);
 });

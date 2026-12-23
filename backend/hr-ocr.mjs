@@ -202,8 +202,16 @@ export async function runAfterUpload({hr, row, dest, category, config, extract, 
     return {review, extracted: review.extracted};
   } catch (e) {
     console.error('hr ocr failed:', e.code || e.name || e.message);
-    return {skipped: 'ocr-error', message: '檔案已存，自動辨識暫時無法使用，請稍後再批次辨識或手動核對。'};
+    return {skipped: 'ocr-error', message: '檔案已存，但自動辨識失敗' + (e instanceof AppError ? '：' + safeOcrReason(e.message) : '') + '。請稍後再批次辨識或手動填寫。'};
   }
+}
+
+/** True when the file was overwritten (same name) after this review was made, so it must be read again. */
+export function fileReplaced(doc, review) {
+  if (!doc) return false;
+  if (review.sourceMtime != null) return doc.mtime !== review.sourceMtime || doc.size !== review.sourceSize;
+  const made = new Date(review.created).getTime();
+  return Number.isFinite(made) && doc.mtime > made;
 }
 
 export function isLeftJobDocPath(rel) {
@@ -239,7 +247,10 @@ async function batchScanDocumentsBody({hr, config, extract, actor, categories = 
     }
     if (located || d.available !== false) docs.push(d);
   }
-  const already = new Set((after.ocrReviews || []).filter((r) => r.status === 'pending' || r.status === 'confirmed').map((r) => r.documentId));
+  const docById = new Map(after.documents.map((d) => [d.id, d]));
+  const already = new Set((after.ocrReviews || [])
+    .filter((r) => (r.status === 'pending' || r.status === 'confirmed') && !fileReplaced(docById.get(r.documentId), r))
+    .map((r) => r.documentId));
   let scanned = 0, pending = 0, failed = 0, skippedFiles = 0, skippedLeft = 0;
   const reviews = [];
   const errors = [];

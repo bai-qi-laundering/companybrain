@@ -63,7 +63,8 @@ public repository.
   `compose.yaml` or new app files require an explicit deployment-script
   review/update, rather than silently replacing local NAS settings.
 - The updater itself is **not self-updating**. Replace it intentionally after
-  reviewing changes to its logic.
+  reviewing changes to its logic. When its file list changed, the next run
+  redeploys the current commit once so newly listed files are copied.
 - Quotation Excel images `public/quotation-logo.jpg` and `public/quotation-qr.png`
   are on the allowlist. The NAS copy of this script must be replaced before a
   deploy that expects those files in the image. Excel export can also read the

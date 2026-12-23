@@ -27,6 +27,8 @@
   let route = {page: 'list', id: null};
   let demo = true;
   let jobFilter = {staff: '', recruitment: ''};
+  // 員工頁選單：'' 全部員工、'ocr' 待辨識確認員工、'docs' 未配對文件
+  let staffView = '';
   let scanBusy = '';
   let lastScanResult = null;
   let lastOcrResult = null;
@@ -292,6 +294,10 @@
   function jobFilterSelect(current, name) {
     const opts = jobTitleOptions();
     return `<label class="muted" style="display:flex;align-items:center;gap:8px">職稱 <select name="${name}" data-job-filter><option value="">全部</option>${opts.map((o) => `<option ${o === current ? 'selected' : ''} value="${esc(o)}">${esc(o)}</option>`).join('')}</select></label>`;
+  }
+  function staffViewSelect(waiting, docs) {
+    const opt = (value, label) => `<option value="${value}" ${staffView === value ? 'selected' : ''}>${label}</option>`;
+    return `<label class="muted" style="display:flex;align-items:center;gap:8px">顯示 <select name="staff-view" data-staff-view>${opt('', '全部員工')}${opt('ocr', `待辨識確認員工（${waiting}）`)}${opt('docs', `未配對文件（${docs}）`)}</select></label>`;
   }
   function nextEmpId(department, prefix) {
     const p = prefixFor(department, prefix);
@@ -723,9 +729,6 @@
   function unmatchedDocs() {
     return (state.documents || []).filter((d) => d.available !== false && !d.employeeId && !d.candidateId);
   }
-  function unlinkedOcr() {
-    return (state.ocrReviews || []).filter((r) => r.status === 'pending' && !r.employeeId && !r.candidateId);
-  }
   function employeeSelect(selected, attr) {
     const opts = state.employees.slice().sort((a, b) => a.id.localeCompare(b.id)).map((e) => `<option value="${esc(e.id)}" ${e.id === selected ? 'selected' : ''}>${esc(e.id)} ${esc(e.name)}</option>`).join('');
     return `<select ${attr}><option value="">選擇員工</option>${opts}</select>`;
@@ -738,17 +741,17 @@
     const scanned = r.scanned != null ? r.scanned : (r.count || 0);
     const paired = r.paired || 0;
     const unmatched = r.unmatched != null ? r.unmatched : unmatchedDocs().length;
-    const pending = r.pendingOcr != null ? r.pendingOcr : (r.pending || 0);
     const failed = r.failed || 0;
     const skipped = typeof r.skipped === 'number' ? r.skipped : ((r.skippedFiles || 0) + (r.skippedLeft || 0) + (r.skippedCount || 0));
     const suggested = r.suggested || 0;
-    return `<div class="hr-job-status" data-job-status><strong>${title}</strong>：掃描 ${scanned} 個檔案，新配對 ${paired}，建議配對 ${suggested}，未配對 ${unmatched}，待確認辨識 ${pending}，失敗 ${failed}，略過 ${skipped}。</div>`;
+    return `<div class="hr-job-status" data-job-status><strong>${title}</strong>：掃描 ${scanned} 個檔案，新配對 ${paired}，建議配對 ${suggested}，未配對 ${unmatched}，失敗 ${failed}，略過 ${skipped}。</div>`;
   }
   function jobSummaryHtml() {
     if (scanBusy) {
       const label = scanBusy === 'ocr' ? '正在批次辨識存摺與身分證，請稍候…' : '正在掃描舊文件並配對，請稍候…';
       return `<div class="hr-job-status busy" data-job-status>${label}完成前兩個按鈕都會暫停，重新整理頁面也不會中斷這次作業狀態。</div>`;
     }
+    if (!staffView) return '';
     const settings = state.settings || {};
     const scan = lastScanResult || (settings.lastScan ? {kind: 'scan', ...settings.lastScan} : null);
     const ocr = lastOcrResult || (settings.lastOcrBatch ? {kind: 'ocr', ...settings.lastOcrBatch} : null);
@@ -756,8 +759,7 @@
   }
   function unmatchedSectionHtml() {
     const docs = unmatchedDocs();
-    const reviews = unlinkedOcr();
-    if (!docs.length && !reviews.length) return '';
+    if (!docs.length) return '<p class="muted">目前沒有未配對文件。</p>';
     const docCards = docs.map((d) => {
       const sug = (d.suggestions || [])[0];
       const sugText = (d.suggestions || []).length === 1
@@ -773,25 +775,10 @@
         </div>
       </article>`;
     }).join('');
-    const reviewCards = reviews.map((r) => {
-      const doc = (state.documents || []).find((d) => d.id === r.documentId) || {};
-      const sug = (doc.suggestions || [])[0];
-      return `<article class="unmatched-card ocr-confirm" data-ocr="${esc(r.id)}" data-cat="${esc(r.category)}" data-unmatched-ocr="${esc(r.id)}">
-        <h2 class="section-title">${ocrTitle(r.category)}</h2>
-        <p class="muted">${esc(doc.filename || r.documentId || r.id)}　尚未指定員工，請先配對再確認。</p>
-        <form class="inline-grid ocr-form">${ocrFields(r)}</form>
-        <div class="unmatched-actions">${employeeSelect(sug && (doc.suggestions || []).length === 1 ? sug.employeeId : '', 'data-assign-emp')}
-          <button type="button" class="hr-btn ghost" data-assign-ocr="${esc(r.id)}">指定員工</button>
-          <button class="hr-btn" type="button" data-ocr-ok>確認</button>
-          <button class="hr-btn ghost" type="button" data-ocr-skip>略過</button>
-        </div>
-      </article>`;
-    }).join('');
     return `<section class="hr-card unmatched-box" data-unmatched-section>
-      <h2 class="section-title">未配對文件／待確認辨識</h2>
-      <p class="muted">這些文件或辨識結果還沒有對應員工或應徵者。請指定員工後確認；辨識結果也可以略過。不會自動配到不確定的人。</p>
-      ${docs.length ? `<p class="muted">未配對文件 ${docs.length} 筆</p><div class="unmatched-list">${docCards}</div>` : ''}
-      ${reviews.length ? `<p class="muted" style="margin-top:12px">待確認辨識 ${reviews.length} 筆</p><div class="unmatched-list">${reviewCards}</div>` : ''}
+      <h2 class="section-title">未配對文件 ${docs.length} 筆</h2>
+      <p class="muted">這些文件還沒有對應員工或應徵者，不會自動配到不確定的人。指定員工後，辨識結果請點進該員工查看。</p>
+      <div class="unmatched-list">${docCards}</div>
     </section>`;
   }
   function bindUnmatched(root) {
@@ -807,24 +794,12 @@
         paintStaff(root);
       } catch (e) { toast(e.message); b.disabled = false; }
     });
-    $$('[data-assign-ocr]', root).forEach((b) => b.onclick = async () => {
-      const card = b.closest('[data-unmatched-ocr]');
-      const employeeId = card && $('[data-assign-emp]', card)?.value;
-      if (!employeeId) { toast('請先選擇員工'); return; }
-      b.disabled = true;
-      try {
-        await write('/api/hr/ocr-reviews/' + encodeURIComponent(b.dataset.assignOcr) + '/assign', 'POST', {employeeId});
-        toast('已指定員工，請核對辨識結果後確認');
-        await refresh();
-        paintStaff(root);
-      } catch (e) { toast(e.message); b.disabled = false; }
-    });
-    bindOcrCards(root, '', {onDone: () => paintStaff(root)});
   }
 
   function paintStaff(root) {
     if (route.page === 'profile' && route.id) return paintProfile(root, route.id);
-    const list = state.employees.filter((e) => match(e, ['id', 'name', 'department', 'job', 'phone']) && (!jobFilter.staff || String(e.job || '').trim() === jobFilter.staff)).sort((a, b) => a.id.localeCompare(b.id));
+    const waiting = new Set((state.ocrReviews || []).filter((r) => r.status === 'pending' && r.employeeId).map((r) => r.employeeId));
+    const list = state.employees.filter((e) => (staffView !== 'ocr' || waiting.has(e.id)) && match(e, ['id', 'name', 'department', 'job', 'phone']) && (!jobFilter.staff || String(e.job || '').trim() === jobFilter.staff)).sort((a, b) => a.id.localeCompare(b.id));
     const exp = expirySoon();
     const busy = Boolean(scanBusy);
     root.innerHTML = `
@@ -843,13 +818,15 @@
         <button class="hr-btn ghost" data-act="salary-import">匯入本月薪資</button>
         <button class="hr-btn ghost" data-act="sheet-sync">試算表同步</button>
         <span class="spacer"></span>
+        ${staffViewSelect(waiting.size, unmatchedDocs().length)}
         ${jobFilterSelect(jobFilter.staff, 'staff-job')}
         <span class="muted">點列即可開啟單頁檔案；欄位可直接改。</span>
       </div>
       ${jobSummaryHtml()}
-      ${unmatchedSectionHtml()}
+      ${staffView === 'ocr' ? '<p class="muted">這些員工有辨識結果等待確認，點進該員工才會看到內容。</p>' : ''}
+      ${staffView === 'docs' ? unmatchedSectionHtml() : `
       <table class="hr-table"><thead><tr><th>編號</th><th>姓名</th><th>部門</th><th>職稱</th><th>電話</th><th>到職</th><th>狀態</th></tr></thead>
-      <tbody>${list.map((e) => `<tr data-open="${esc(e.id)}"><td>${esc(e.id)}</td><td>${esc(e.name)}</td><td>${esc(e.department)}</td><td>${esc(e.job)}</td><td>${esc(e.phone)}</td><td>${esc(e.arrivalDate)}</td><td>${active(e) ? '<span class="pill ok">在職</span>' : '<span class="pill">離職</span>'}${missingPaper(e).length ? ' <span class="pill warn">未齊</span>' : ''}${pendingOcr(e.id).length ? ' <span class="pill warn">待確認辨識</span>' : ''}${pendingNew(e.id) ? ' <span class="pill warn">待確認（試算表新增）</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="7">沒有符合的員工。</td></tr>'}</tbody></table>`;
+      <tbody>${list.map((e) => `<tr data-open="${esc(e.id)}"><td>${esc(e.id)}</td><td>${esc(e.name)}</td><td>${esc(e.department)}</td><td>${esc(e.job)}</td><td>${esc(e.phone)}</td><td>${esc(e.arrivalDate)}</td><td>${active(e) ? '<span class="pill ok">在職</span>' : '<span class="pill">離職</span>'}${missingPaper(e).length ? ' <span class="pill warn">未齊</span>' : ''}${pendingNew(e.id) ? ' <span class="pill warn">待確認（試算表新增）</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="7">' + (staffView === 'ocr' ? '目前沒有待辨識確認的員工。' : '沒有符合的員工。') + '</td></tr>'}</tbody></table>`}`;
     bindNewcomers(root, () => paintStaff(root));
     bindUnmatched(root);
     $$('[data-open]', root).forEach((tr) => tr.onclick = () => { const id = tr.dataset.open; route = {page: 'profile', id}; refresh({view: 'profile', id}).then(() => paintProfile(root, id)); });
@@ -861,6 +838,8 @@
     { const b = $('[data-act="sheet-sync"]', root); if (b) b.onclick = () => openSheetSync(root); }
     const jobSel = $('[data-job-filter]', root);
     if (jobSel) jobSel.onchange = () => { jobFilter.staff = jobSel.value; paintStaff(root); };
+    const viewSel = $('[data-staff-view]', root);
+    if (viewSel) viewSel.onchange = () => { staffView = viewSel.value; paintStaff(root); };
   }
 
 
@@ -1113,7 +1092,8 @@
   function ocrTitle(cat) {
     return {bank: '存摺辨識結果，請核對後確認', identity: '身分證辨識結果，請核對後確認', resume: '履歷辨識結果，請核對後確認'}[cat] || '辨識結果，請核對後確認';
   }
-  function ocrHint(cat) {
+  function ocrHint(cat, r = {}) {
+    if (cat === 'resume' && !r.candidateId) return '確認後學歷、經歷、住址會寫入這位員工；電話、出生年月日、身分證字號只補空白，不會蓋掉原有資料。';
     if (cat === 'bank') return '確認後銀行帳戶會顯示在員工檔，完整帳號僅登入的管理員可看（可顯示／隱藏），資料庫仍加密。';
     if (cat === 'resume') return '確認後會寫入這位應徵者的姓名、電話、出生年月日、身分證字號、住址、學歷、經歷與希望職缺。身分證字號若有填寫會檢查檢查碼。';
     return '身分證字號會檢查檢查碼，確認後會寫入基本資料的出生年月日與身分證字號。';
@@ -1126,7 +1106,7 @@
       const warns = (r.extracted?.warnings || r.warnings || []).map((w) => esc(w)).join('、');
       return `<section class="hr-card ocr-confirm" data-ocr="${esc(r.id)}" data-cat="${esc(r.category)}">
         <h2 class="section-title">${ocrTitle(r.category)}</h2>
-        <p class="muted">辨識只供預填，按「確認」才會寫入。${ocrHint(r.category)}</p>
+        <p class="muted">辨識只供預填，按「確認」才會寫入。${ocrHint(r.category, r)}</p>
         <form class="inline-grid ocr-form">${ocrFields(r)}</form>
         ${warns ? `<p class="muted">注意：${warns}</p>` : ''}
         <div class="hr-toolbar" style="margin-top:8px"><button class="hr-btn" type="button" data-ocr-ok>確認</button><button class="hr-btn ghost" type="button" data-ocr-skip>略過</button></div>
@@ -1224,7 +1204,7 @@
       const r = await write('/api/hr/ocr/batch-bank', 'POST', {});
       lastOcrResult = {kind: 'ocr', ...r, pendingOcr: r.pendingOcr != null ? r.pendingOcr : r.pending};
       if (r.skipped === 'no-gemini') toast(r.message || '尚未設定 Gemini，無法批次辨識。');
-      else toast('已掃描 ' + (r.scanned || 0) + ' 張，待確認 ' + (r.pending || 0) + (r.failed ? '，失敗 ' + r.failed : ''));
+      else toast('已辨識 ' + (r.scanned || 0) + ' 張，請從選單選「待辨識確認員工」查看' + (r.failed ? '；失敗 ' + r.failed : ''));
     } catch (e) { toast(e.message); }
     scanBusy = '';
     try { await refresh(); } catch (e) { toast(e.message); }
@@ -1548,6 +1528,7 @@
       let msg = '已存到 ' + (saved.displayPath || saved.path || saved.filename);
       if (saved.ocr && saved.ocr.skipped === 'no-gemini') msg += '。尚未設定 Gemini，無法自動辨識，請自行核對。';
       else if (saved.ocr && saved.ocr.skipped === 'ocr-error') msg += '。' + (saved.ocr.message || '自動辨識暫時無法使用。');
+      else if (saved.ocr && saved.ocr.review && !Object.entries(saved.ocr.extracted || {}).some(([k, v]) => k !== 'warnings' && v)) msg += '。這張沒有讀到任何欄位，請換清楚一點的照片或手動填寫。';
       else if (saved.ocr && saved.ocr.review) msg += '。已預填辨識結果，請核對後按確認才會寫入。';
       toast(msg);
       await refresh();
