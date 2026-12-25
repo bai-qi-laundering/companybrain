@@ -1,6 +1,6 @@
 import {searchOrganizations, queryNeedles, isWeakSearchTerm} from './search.mjs';
 const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/[\s·・．.（）()／/—–-]/g,'');
-export function organizationNames(o){const names=[o.name,...(o.aliases||[]),...(o.keywords||[])];for(const name of [...names]){const short=String(name).replace(/(?:股份有限公司|有限公司|飯店|酒店|旅館|企業社|公司)$/,'');if(short!==name&&normalize(short).length>=2)names.push(short)}return [...new Set(names.filter(Boolean))]}
+export function organizationNames(o,opts={}){const names=[o.name,...(o.aliases||[]),...(opts.includeKeywords===false?[]:(o.keywords||[]))];for(const name of [...names]){const short=String(name).replace(/(?:股份有限公司|有限公司|飯店|酒店|旅館|企業社|公司)$/,'');if(short!==name&&normalize(short).length>=2)names.push(short)}return [...new Set(names.filter(Boolean))]}
 export function resolveOrganization(value,organizations,text='',linked={}){
  const id=organizations.find(o=>o.id===value);if(id)return id;
  const key=normalize(value),exact=key?organizations.filter(o=>organizationNames(o).some(name=>normalize(name)===key)):[];

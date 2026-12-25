@@ -155,6 +155,22 @@ test('header search for 天車 shows 永隆五金 with a highlighted record snip
  assert(!html.includes('沒有符合的對象'));
 });
 
+test('header search finds vendor created from business card by its card keywords and shows keywords on detail page',async()=>{
+ const js = await readFile(new URL('../public/inbox-app.js', import.meta.url), 'utf8');
+ assert(js.includes('name="cKeywords"'));
+ assert(js.includes('（＋ 新增名片上的店家）'));
+ const c=sandbox(false);
+ const run=code=>vm.runInContext(code,c.context);
+ run('organizations=organizations.concat([{id:"boiler-card",name:"宏達鍋爐機電行",kind:"設備商",mark:"宏",en:"",contact:"陳師傅（技師） 0933-111-222",role:"技師",manager:"尚未提供",contract:"尚未提供",memo:"專業蒸汽鍋爐維修保養；統編：87654321",aliases:[],keywords:["蒸汽鍋爐維修","熱交換器","管路焊接"],prices:[],contractEndDate:""}])');
+ run("view='vendors';filter='全部';$('#search').value='熱交換器';render()");
+ const listHtml=c.$('#content').innerHTML;
+ assert(listHtml.includes('宏達鍋爐機電行'));
+ assert(listHtml.includes('關鍵字：<mark>熱交換器</mark>'));
+ run("selected='boiler-card';tab='總覽';render()");
+ const detailHtml=c.$('#content').innerHTML;
+ assert(detailHtml.includes('蒸汽鍋爐維修、熱交換器、管路焊接'));
+});
+
 test('login loads company data while the login dialog is still open', async () => {
   const c = sandbox(true);
   await new Promise((r) => setTimeout(r, 0));

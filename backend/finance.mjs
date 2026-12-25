@@ -185,14 +185,16 @@ export function matchOrganization(fields, organizations, rules = []) {
   if (tax) {
     const r = rules.find((x) => x.tax_id === tax && x.org_id && byId(x.org_id));
     if (r) return {org: byId(r.org_id), how: 'taxId'};
+    const byField = orgs.filter((o) => String(o.taxId || '') === tax);
+    if (byField.length === 1) return {org: byField[0], how: 'taxId'};
   }
   const key = normKey(fields.counterpartyName);
   if (key) {
     const r = rules.find((x) => x.name_key === key && x.org_id && byId(x.org_id));
     if (r) return {org: byId(r.org_id), how: 'rule'};
-    const exact = orgs.filter((o) => organizationNames(o).some((nm) => normKey(nm) === key));
+    const exact = orgs.filter((o) => organizationNames(o, {includeKeywords: false}).some((nm) => normKey(nm) === key));
     if (exact.length === 1) return {org: exact[0], how: 'name'};
-    const partial = orgs.filter((o) => organizationNames(o).some((nm) => {
+    const partial = orgs.filter((o) => organizationNames(o, {includeKeywords: false}).some((nm) => {
       const k = normKey(nm);
       return k.length >= 2 && (key.includes(k) || k.includes(key));
     }));

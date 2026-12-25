@@ -20,9 +20,11 @@ import {compareSalaryRows, applySalaryImport} from './hr-salary-import.mjs';
 import {createResignationSheet} from './inbox-resign.mjs';
 import {
   InboxStore, INBOX_TYPES, HR_TYPE_CATEGORY, PII_TYPES, SALARY_COMPANIES, DEFAULT_SALARY_COMPANY, PURGE_DAYS, CARD_TYPE,
-  routeOf, classifyInbox, withTemp, cardFields, personFields, employeeList, fileCard, cleanContact, writeUnique, salaryDest,
+  routeOf, classifyInbox, withTemp, cardFields, personFields, employeeList, fileCard, cleanContact, cleanCardKeywords, guessCardKind, writeUnique, salaryDest,
   readSheetValues, detectSalary, hrMime, lastMonth, enrichPassbookFields, remitPatchFromPassbook,
 } from './inbox.mjs';
+import {normKey} from './finance.mjs';
+import {organizationNames} from './organizations.mjs';
 
 const send = (req, res, status, body) => sendJson(res, status, body, req);
 const MAX_FILES = Math.max(FINANCE_MAX_FILES, Number(process.env.INBOX_MAX_FILES || 20));
@@ -164,9 +166,10 @@ async function intake({part, store, fin, inbox, hr, config, classify, extract, a
     if (auto) {
       try {
         const org = organizations.find((o) => o.id === f.orgId);
-        const r = await fileCard({store, org, contact: f.contact, srcRel: saved.storedPath, originalName: part.filename, actor});
+        const r = await fileCard({store, org, contact: f.contact, keywords: f.keywords, description: f.description, taxId: f.counterpartyTaxId, srcRel: saved.storedPath, originalName: part.filename, actor});
+        await fin.learn({orgId: org.id, orgName: org.name, counterpartyName: f.counterpartyName || org.name, counterpartyTaxId: f.counterpartyTaxId});
         await fin.update(id, {status: 'filed', ai: {docType: CARD_TYPE, confidence: conf}, fields: f, questions: [], confidence: conf, stored_path: r.storedPath, filed_at: new Date().toISOString(), error: null});
-        await inbox.setDoc(id, {target: {type: 'card', orgId: org.id, orgName: org.name, contactAdded: r.contactAdded, storedPath: r.storedPath}});
+        await inbox.setDoc(id, {target: {type: 'card', orgId: org.id, orgName: org.name, contactAdded: r.contactAdded, keywordsAdded: r.keywordsAdded, storedPath: r.storedPath}});
         await inbox.audit(id, 'auto-file', actor, `名片 → ${org.name}`);
         return publicDoc(await fin.get(id));
       } catch (e) {
@@ -174,7 +177,7 @@ async function intake({part, store, fin, inbox, hr, config, classify, extract, a
       }
     }
     const q = [];
-    if (!f.orgId) q.push(f.counterpartyName ? `名錄裡找不到「${f.counterpartyName}」，要新增對象還是歸到既有對象？` : '看不出公司名稱，請選擇對象');
+    if (!f.orgId) q.push(f.counterpartyName ? `名錄裡找不到「${f.counterpartyName}」，已帶入名片上的店家資料與關鍵字，確認後就會新增店家並歸檔（也可改選既有對象）` : '看不出店家名稱，請填寫新店家名稱與種類，或改選既有對象');
     else if (!f.exact) q.push(`公司名稱和「${f.orgName}」不完全一樣，請確認`);
     for (const u of (result.raw.uncertainties || []).slice(0, 4)) q.push(String(u).slice(0, 160));
     if (!q.length) q.push('AI 把握度不夠高，請確認內容');
@@ -308,7 +311,12 @@ export async function handleInbox(req, res, {store, hr, session, method, path: p
       await inbox.setDoc(doc.id, {route, pii: true});
     } else if (route === 'card') {
       const f = cardFields(result.raw, organizations, await fin.rules());
-      await fin.update(doc.id, {status: 'needs_review', fields: f, questions: ['請確認名片要歸到哪個對象'], confidence: result.raw.confidence ?? null, error: null});
+      const q = [];
+      if (!f.orgId) q.push(f.counterpartyName ? `名錄裡找不到「${f.counterpartyName}」，已帶入名片上的店家資料與關鍵字，確認後就會新增店家並歸檔（也可改選既有對象）` : '看不出店家名稱，請填寫新店家名稱與種類，或改選既有對象');
+      else if (!f.exact) q.push(`公司名稱和「${f.orgName}」不完全一樣，請確認`);
+      for (const u of (result.raw.uncertainties || []).slice(0, 4)) q.push(String(u).slice(0, 160));
+      if (!q.length) q.push('請確認名片要歸到哪個對象');
+      await fin.update(doc.id, {status: 'needs_review', fields: f, questions: q, confidence: result.raw.confidence ?? null, error: null});
       await inbox.setDoc(doc.id, {route});
     } else {
       const d = await ensureOnNas({fin, inbox, doc});
@@ -358,23 +366,67 @@ async function confirmFinance({store, fin, inbox, doc, body, actor, repairLinks 
 
 async function confirmCard({store, fin, inbox, doc, body, actor}) {
   const contact = cleanContact(body.contact || doc.fields?.contact || {});
+  const counterpartyName = String(body.counterpartyName ?? doc.fields?.counterpartyName ?? '').trim().slice(0, 120);
+  const rawTax = String(body.counterpartyTaxId ?? body.newOrg?.taxId ?? doc.fields?.counterpartyTaxId ?? '').trim();
+  const taxId = /^\d{8}$/.test(rawTax) ? rawTax : null;
+  const description = String(body.description ?? body.newOrg?.memo ?? doc.fields?.description ?? '').trim().slice(0, 300);
+  const rawKeywords = body.keywords !== undefined ? body.keywords : (body.newOrg?.keywords !== undefined ? body.newOrg.keywords : (doc.fields?.keywords || []));
   let state = await store.read();
   let org = body.orgId ? (state.organizations || []).find((o) => o.id === body.orgId) : null;
   if (body.orgId && !org) throw new AppError(400, '找不到這個對象');
+  let createdNew = false;
   if (!org) {
-    const name = String(body.newOrg?.name || '').trim().slice(0, 100);
-    const kind = String(body.newOrg?.kind || '').trim().slice(0, 50);
+    const fallbackName = counterpartyName || doc.fields?.suggestedName || contact.name || '';
+    const name = String(body.newOrg?.name || fallbackName).trim().slice(0, 100);
+    const keywordsPreview = cleanCardKeywords(rawKeywords, {company: name, contactName: contact.name});
+    const fallbackKind = doc.fields?.suggestedKind || guessCardKind([name, description, ...keywordsPreview, contact.title].filter(Boolean).join(' '));
+    const kind = String(body.newOrg?.kind || fallbackKind || '其他').trim().slice(0, 50);
     if (!name || !kind) throw new AppError(400, '請選擇既有對象，或填寫新對象的名稱與種類');
-    if ((state.organizations || []).some((o) => o.name === name)) throw new AppError(409, `名錄已有「${name}」，請直接選擇`);
-    org = {id: randomUUID(), name, kind, mark: name.slice(0, 1), en: '', contact: '尚未提供', role: '', manager: '尚未提供', contract: '尚未提供', memo: '由名片建立', prices: [], aliases: []};
-    state = await store.save(state.revision, {...state, organizations: [...state.organizations, org]}, actor);
+    const nameKey = normKey(name);
+    const existing = (state.organizations || []).find((o) => o.name === name || (nameKey && o.kind !== '內部' && organizationNames(o, {includeKeywords: false}).some((nm) => normKey(nm) === nameKey)));
+    if (existing) {
+      org = existing;
+    } else {
+      const aliases = [];
+      if (counterpartyName && counterpartyName !== name && normKey(counterpartyName) !== normKey(name)) aliases.push(counterpartyName.slice(0, 100));
+      org = {
+        id: randomUUID(),
+        name,
+        kind,
+        mark: name.slice(0, 1),
+        en: '',
+        contact: '尚未提供',
+        role: contact.title || '窗口',
+        manager: '尚未提供',
+        contract: '尚未提供',
+        memo: '由名片建立',
+        prices: [],
+        aliases,
+        keywords: keywordsPreview,
+      };
+      state = await store.save(state.revision, {...state, organizations: [...state.organizations, org]}, actor);
+      createdNew = true;
+    }
   }
+  const keywords = cleanCardKeywords(rawKeywords, {company: org.name, contactName: contact.name});
   const d = doc.stored_path ? doc : await ensureOnNas({fin, inbox, doc});
-  const r = await fileCard({store, org, contact, srcRel: d.stored_path, originalName: doc.original_name, actor});
-  const fields = {...(doc.fields || {}), docType: CARD_TYPE, contact, orgId: org.id, orgName: org.name, orgKind: org.kind};
+  const r = await fileCard({store, org, contact, keywords, description, taxId, srcRel: d.stored_path, originalName: doc.original_name, actor});
+  await fin.learn({orgId: org.id, orgName: org.name, counterpartyName: counterpartyName || org.name, counterpartyTaxId: taxId});
+  const fields = {
+    ...(doc.fields || {}),
+    docType: CARD_TYPE,
+    counterpartyName: counterpartyName || org.name,
+    counterpartyTaxId: taxId,
+    contact,
+    keywords,
+    description,
+    orgId: org.id,
+    orgName: org.name,
+    orgKind: org.kind,
+  };
   await fin.update(doc.id, {status: 'filed', fields, stored_path: r.storedPath, questions: [], filed_at: new Date().toISOString(), error: null});
-  await inbox.setDoc(doc.id, {route: 'card', pii: false, target: {type: 'card', orgId: org.id, orgName: org.name, contactAdded: r.contactAdded, storedPath: r.storedPath, newOrg: !body.orgId}});
-  return {result: {orgId: org.id, orgName: org.name, contactAdded: r.contactAdded, storedPath: r.storedPath}, auditNote: org.name};
+  await inbox.setDoc(doc.id, {route: 'card', pii: false, target: {type: 'card', orgId: org.id, orgName: org.name, contactAdded: r.contactAdded, keywordsAdded: r.keywordsAdded || (createdNew && keywords.length > 0), storedPath: r.storedPath, newOrg: createdNew}});
+  return {result: {orgId: org.id, orgName: org.name, contactAdded: r.contactAdded, keywordsAdded: r.keywordsAdded || (createdNew && keywords.length > 0), newOrg: createdNew, storedPath: r.storedPath}, auditNote: org.name};
 }
 
 function filingVendorPassbook(body) {

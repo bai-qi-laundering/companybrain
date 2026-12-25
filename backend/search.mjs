@@ -233,9 +233,11 @@ export function searchOrganizations(state, rawQuery, opts = {}) {
         const kw = (o.keywords || []).find((a) => normalizeSearch(a) === needle);
         hits.push({kind: 'profile', field: '關鍵字', date: '', ...findSnippet(kw, term)});
       } else if (nName.includes(needle) || names.some((n) => normalizeSearch(n).includes(needle))) {
-        if (score < 5000) { matchType = 'name'; score = 5000; }
+        const inKw = (o.keywords || []).some((k) => normalizeSearch(k).includes(needle));
+        const inAlias = (o.aliases || []).some((a) => normalizeSearch(a).includes(needle));
+        if (score < 5000) { matchType = nName.includes(needle) ? 'name' : inKw ? 'keyword' : 'alias'; score = 5000; }
         const src = names.find((n) => normalizeSearch(n).includes(needle)) || o.name;
-        hits.push({kind: 'profile', field: nName.includes(needle) ? '名稱' : '別名', date: '', ...findSnippet(src, term)});
+        hits.push({kind: 'profile', field: nName.includes(needle) ? '名稱' : inKw ? '關鍵字' : inAlias ? '別名' : '名稱', date: '', ...findSnippet(src, term)});
       }
     }
 
