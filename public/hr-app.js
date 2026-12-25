@@ -201,15 +201,24 @@
     if (ctx.view === 'recruitment') return {view: 'recruitment', id: ''};
     return {view: 'staff', id: ''};
   }
-  async function refresh(opts = {}) {
+  // Requests can finish out of order; only the newest one may replace the state.
+  let latestRefresh = null;
+  function refresh(opts = {}) {
+    const mine = loadState(opts, () => latestRefresh === mine).then((applied) => (applied ? undefined : latestRefresh));
+    latestRefresh = mine;
+    return mine;
+  }
+  async function loadState(opts, isLatest) {
     if (!demo && ctx.api) {
       const {view, id} = opts.view ? opts : stateView();
       const q = '/api/hr/state?view=' + encodeURIComponent(view) + (id ? '&id=' + encodeURIComponent(id) : '');
       const next = await ctx.api(q);
+      if (!isLatest()) return false;
       state = {...state, ...next};
     } else {
       loadDemo();
     }
+    return true;
   }
 
   async function write(path, method, body) {
@@ -628,8 +637,21 @@
     return state.documents.filter((d) => d.expiresOn && d.expiresOn <= until);
   }
 
+  const OPEN_KEY = 'companybrain-hr-open';
+  let openRestored = false;
+  function rememberOpen(id) {
+    try { if (id) sessionStorage.setItem(OPEN_KEY, id); else sessionStorage.removeItem(OPEN_KEY); } catch {}
+  }
+  function restoreOpen(view) {
+    if (openRestored) return;
+    openRestored = true;
+    if (view !== 'staff' || route.page !== 'list') return;
+    try { const id = sessionStorage.getItem(OPEN_KEY); if (id) route = {page: 'profile', id}; } catch {}
+  }
   function onNavigate(view, opts) {
     ctx.view = view;
+    openRestored = true;
+    if (!(opts && opts.keepRoute)) rememberOpen('');
     if (!(opts && opts.keepRoute)) route = {page: 'list', id: null};
   }
   function uiBusy(root) {
@@ -664,6 +686,7 @@
     demo = !ctx.nasMode;
     const view = ctx.view || 'staff';
     if (next && next.preserve && uiBusy(root)) return;
+    if (!demo) restoreOpen(view);
     const snap = snapshotUi(root);
     const hasContent = root && (root.querySelector('.hr-table, .kanban, .profile, .hr-toolbar'));
     if (root && !hasContent) root.innerHTML = skeletonHtml();
@@ -961,7 +984,8 @@
   }
   function paintProfile(root, id) {
     const e = state.employees.find((x) => x.id === id);
-    if (!e) { route = {page: 'list'}; return paintStaff(root); }
+    if (!e) { rememberOpen(''); route = {page: 'list'}; return paintStaff(root); }
+    rememberOpen(id);
     const docs = state.documents.filter((d) => d.employeeId === id);
     const recs = (k) => state.records.filter((r) => r.employeeId === id && r.kind === k);
     const miss = missingPaper(e);
@@ -1051,7 +1075,7 @@
           <p class="hr-lightbox-cap"></p>
         </div>
       </div>`;
-    $('[data-act="back"]', root).onclick = () => { route = {page: 'list'}; refresh({view: 'staff'}).then(() => paintStaff(root)).catch((e) => { toast(e.message); paintStaff(root); }); };
+    $('[data-act="back"]', root).onclick = () => { rememberOpen(''); route = {page: 'list'}; refresh({view: 'staff'}).then(() => paintStaff(root)).catch((e) => { toast(e.message); paintStaff(root); }); };
     bindNewcomers(root, (gone) => { if (gone) { route = {page: 'list'}; paintStaff(root); } else paintProfile(root, id); });
     { const rb = $('[data-act="sheet-retry"]', root); if (rb) rb.onclick = async () => {
       rb.disabled = true;
@@ -1071,6 +1095,7 @@
     $('[data-act="add-chg"]', root).onclick = () => openRecord(root, id, 'change');
     $$('[data-drop]', root).forEach((box) => bindDrop(box, id, root));
     bindOcrCards(root, id);
+    bindReocr(root, () => paintProfile(root, id));
     bindBankBlock(root, id);
     bindLightbox(root, id);
     bindSalary(root, id);
@@ -1106,10 +1131,10 @@
       const warns = (r.extracted?.warnings || r.warnings || []).map((w) => esc(w)).join('、');
       return `<section class="hr-card ocr-confirm" data-ocr="${esc(r.id)}" data-cat="${esc(r.category)}">
         <h2 class="section-title">${ocrTitle(r.category)}</h2>
-        <p class="muted">辨識只供預填，按「確認」才會寫入。${ocrHint(r.category, r)}</p>
+        <p class="muted">辨識結果會先暫存，還沒空核對可以晚點再回來，換裝置也看得到；按「確認」才會寫入。${ocrHint(r.category, r)}</p>
         <form class="inline-grid ocr-form">${ocrFields(r)}</form>
         ${warns ? `<p class="muted">注意：${warns}</p>` : ''}
-        <div class="hr-toolbar" style="margin-top:8px"><button class="hr-btn" type="button" data-ocr-ok>確認</button><button class="hr-btn ghost" type="button" data-ocr-skip>略過</button></div>
+        <div class="hr-toolbar" style="margin-top:8px"><button class="hr-btn" type="button" data-ocr-ok>確認</button><button class="hr-btn ghost" type="button" data-ocr-skip>略過</button><span class="muted" data-ocr-saved role="status"></span></div>
       </section>`;
     }).join('');
   }
@@ -1138,9 +1163,29 @@
   function bindOcrCards(root, employeeId, opts = {}) {
     $$('.ocr-confirm', root).forEach((card) => {
       const id = card.dataset.ocr;
+      const f = $('.ocr-form', card);
+      const values = () => Object.fromEntries([...f.querySelectorAll('input,textarea,select')].filter((el) => el.name).map((el) => [el.name, el.value]));
+      const note = $('[data-ocr-saved]', card);
+      let timer = null, saving = Promise.resolve(), last = JSON.stringify(values());
+      const saveDraft = () => {
+        clearTimeout(timer);
+        const body = values(), text = JSON.stringify(body);
+        if (demo || text === last) return saving;
+        last = text;
+        const mine = (state.ocrReviews || []).find((r) => r.id === id);
+        if (mine) mine.extracted = {...mine.extracted, ...body};
+        saving = saving.then(() => write('/api/hr/ocr-reviews/' + id, 'PATCH', body))
+          .then(() => { if (last === text) note.textContent = '已暫存修改'; })
+          .catch((err) => { if (last === text) last = ''; note.textContent = '修改尚未暫存：' + err.message; });
+        return saving;
+      };
+      f.addEventListener('submit', (ev) => ev.preventDefault());
+      f.addEventListener('input', () => { note.textContent = ''; clearTimeout(timer); timer = setTimeout(saveDraft, 700); });
+      f.addEventListener('change', saveDraft);
       $('[data-ocr-ok]', card).onclick = async () => {
-        const f = $('.ocr-form', card);
-        const body = Object.fromEntries([...f.querySelectorAll('input,textarea,select')].filter((el) => el.name).map((el) => [el.name, el.value]));
+        clearTimeout(timer);
+        await saving;
+        const body = values();
         try {
           if (card.dataset.unmatchedOcr) {
             const picked = $('[data-assign-emp]', card)?.value;
@@ -1155,6 +1200,8 @@
         } catch (err) { toast(err.message); }
       };
       $('[data-ocr-skip]', card).onclick = async () => {
+        clearTimeout(timer);
+        await saving;
         try {
           await write('/api/hr/ocr-reviews/' + id + '/dismiss', 'POST', {});
           toast('已略過此次辨識');
@@ -1226,8 +1273,32 @@
   function fileHref(d) {
     return '/api/hr/documents/' + encodeURIComponent(d.id) + '/file';
   }
+  function bindReocr(root, onDone) {
+    $$('[data-reocr]', root).forEach((b) => b.onclick = async () => {
+      const id = b.dataset.reocr;
+      if ((state.ocrReviews || []).some((r) => r.documentId === id && r.status === 'pending')
+        && !window.confirm('這個檔案已有待確認的結果。重新辨識會取代它，包括你改過的內容，確定嗎？')) return;
+      const all = $$('[data-reocr]', root);
+      all.forEach((x) => { x.disabled = true; });
+      b.textContent = '辨識中…';
+      try {
+        const r = await write('/api/hr/documents/' + encodeURIComponent(id) + '/ocr', 'POST', {});
+        const found = Object.entries(r.extracted || {}).some(([k, v]) => k !== 'warnings' && v);
+        toast(found ? '辨識完成，結果已暫存，核對後按確認才會寫入。' : '這張沒有讀到任何欄位，請換清楚一點的照片或手動填寫。');
+        await refresh();
+        onDone();
+      } catch (err) {
+        toast(err.message);
+        all.forEach((x) => { x.disabled = false; });
+        b.textContent = '重新辨識';
+      }
+    });
+  }
   function docRow(d, cat) {
     const kind = docKind(d);
+    const waiting = (state.ocrReviews || []).some((r) => r.documentId === d.id && r.status === 'pending');
+    const reocr = !demo && cat !== 'license' && kind !== 'other'
+      ? `<button type="button" class="hr-btn ghost" data-reocr="${esc(d.id)}">重新辨識</button>` : '';
     const pathText = d.displayPath || d.path || ('/volume1/人事資料/' + DOC[cat] + '/' + d.filename);
     let thumb = '';
     if (kind === 'image') {
@@ -1243,7 +1314,7 @@
         ? `<button type="button" class="hr-btn ghost" data-lightbox="${esc(d.id)}">查看</button>`
         : `<button type="button" class="hr-btn ghost" data-pdf-demo>查看</button>`)
       : `<a href="${esc(fileHref(d))}" target="_blank" rel="noopener">查看</a>`;
-    return `<div class="doc"><div class="doc-main">${thumb}<div class="doc-meta"><div>${esc(d.filename)}</div><div class="path">已存到 ${esc(pathText)}</div>${d.expiresOn ? `<div class="muted">效期 ${esc(d.expiresOn)}</div>` : ''}</div></div>${view}</div>`;
+    return `<div class="doc"><div class="doc-main">${thumb}<div class="doc-meta"><div>${esc(d.filename)}${waiting ? ' <span class="pill warn">辨識待確認</span>' : ''}</div><div class="path">已存到 ${esc(pathText)}</div>${d.expiresOn ? `<div class="muted">效期 ${esc(d.expiresOn)}</div>` : ''}</div></div>${reocr}${view}</div>`;
   }
   function employeeImages(employeeId) {
     const order = {identity: 0, bank: 1, license: 2};
@@ -1529,7 +1600,7 @@
       if (saved.ocr && saved.ocr.skipped === 'no-gemini') msg += '。尚未設定 Gemini，無法自動辨識，請自行核對。';
       else if (saved.ocr && saved.ocr.skipped === 'ocr-error') msg += '。' + (saved.ocr.message || '自動辨識暫時無法使用。');
       else if (saved.ocr && saved.ocr.review && !Object.entries(saved.ocr.extracted || {}).some(([k, v]) => k !== 'warnings' && v)) msg += '。這張沒有讀到任何欄位，請換清楚一點的照片或手動填寫。';
-      else if (saved.ocr && saved.ocr.review) msg += '。已預填辨識結果，請核對後按確認才會寫入。';
+      else if (saved.ocr && saved.ocr.review) msg += '。辨識結果已暫存，核對後按確認才會寫入。';
       toast(msg);
       await refresh();
       if (opts.onDone) opts.onDone();
@@ -1719,6 +1790,7 @@
     const drop = $('[data-drop="resume"]', root);
     if (drop) bindDrop(drop, '', root, {candidateId: id, onDone: () => paintCandidate(root, id)});
     bindOcrCards(root, '', {candidateId: id, onDone: () => paintCandidate(root, id)});
+    bindReocr(root, () => paintCandidate(root, id));
   }
 
   function ensureDialogs(root) {

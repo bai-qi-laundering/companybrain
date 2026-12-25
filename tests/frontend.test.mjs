@@ -308,6 +308,12 @@ test('customer org detail has an 帳務 tab and vendor remit panel stays', async
   assert.doesNotMatch(c.$('#content').innerHTML, /data-tab="帳務"/);
 });
 
+test('a reload draws the staff page again when an employee was open', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /sessionStorage\.getItem\('companybrain-hr-open'\)\?'staff':'home'/);
+  assert.match(html, /await refreshNas\(\);if\(view==='staff'\)render\(\)/);
+});
+
 test('background NAS refresh leaves an open HR form alone', async () => {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   assert(html.includes('function syncBlocked'));

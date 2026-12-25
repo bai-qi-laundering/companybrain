@@ -206,6 +206,26 @@ export async function runAfterUpload({hr, row, dest, category, config, extract, 
   }
 }
 
+/** Read one stored file again on request. The previous unconfirmed result stays until the new reading succeeds. */
+export async function recognizeDocument({hr, id, config, extract, actor}) {
+  const doc = await hr.getDocument(id);
+  if (!['bank', 'identity', 'resume'].includes(doc.category)) throw new AppError(400, '這種文件不需要辨識');
+  if (!isOcrableFilename(doc.filename)) throw new AppError(400, '只能辨識 JPG、PNG、WEBP 或 PDF');
+  if (!geminiReady(config) && !extract) throw new AppError(400, '尚未設定 Gemini，無法辨識');
+  const located = await resolveDocFile(doc.category, doc.relative_path || doc.filename);
+  if (!located) throw new AppError(404, 'NAS 上找不到這個檔案，請重新上傳');
+  let extracted;
+  try {
+    extracted = await extractFromFile({absPath: located.abs, category: doc.category, filename: doc.filename, config, extract});
+  } catch (e) {
+    console.error('hr ocr failed:', e.code || e.name || e.message);
+    throw new AppError(502, '辨識失敗' + (e instanceof AppError ? '：' + safeOcrReason(e.message) : '') + '。請稍後再試。');
+  }
+  return hr.insertOcrReview({
+    documentId: doc.id, employeeId: doc.employee_id, candidateId: doc.candidate_id, category: doc.category, extracted, status: 'pending',
+  }, actor);
+}
+
 /** True when the file was overwritten (same name) after this review was made, so it must be read again. */
 export function fileReplaced(doc, review) {
   if (!doc) return false;

@@ -7,7 +7,7 @@ import {AppError} from './domain.mjs';
 import {sendJson} from './http-send.mjs';
 import {newId, DOC_TYPES} from './hr-store.mjs';
 import {folderConfig, saveUpload, scanFolders, fileId, savedPath, UPLOAD_LIMIT, MIMES, enrichDocuments, resolveDocFile} from './hr-docs.mjs';
-import {runAfterUpload, batchScanBank, geminiReady} from './hr-ocr.mjs';
+import {runAfterUpload, recognizeDocument, batchScanBank, geminiReady} from './hr-ocr.mjs';
 import {hasPiiKey} from './hr-crypto.mjs';
 import {createSheetSync} from './hr-sheet-sync.mjs';
 import {createNewcomers} from './hr-sheet-newcomers.mjs';
@@ -362,6 +362,15 @@ export async function handleHr(req, res, {hr, session, method, path: p, config =
   }
   if (method === 'GET' && (m = pathname.match(/^\/api\/hr\/ocr-reviews\/([^/]+)$/))) {
     send(res, 200, await hr.getOcrReview(decodeURIComponent(m[1]), {reveal: true}));
+    return true;
+  }
+  if (method === 'PATCH' && (m = pathname.match(/^\/api\/hr\/ocr-reviews\/([^/]+)$/))) {
+    const body = JSON.parse(await readRaw(req, 50_000) || '{}');
+    send(res, 200, await hr.saveOcrDraft(decodeURIComponent(m[1]), body));
+    return true;
+  }
+  if (method === 'POST' && (m = pathname.match(/^\/api\/hr\/documents\/([^/]+)\/ocr$/))) {
+    send(res, 200, await recognizeDocument({hr, id: decodeURIComponent(m[1]), config, extract, actor}));
     return true;
   }
   if (method === 'POST' && (m = pathname.match(/^\/api\/hr\/ocr-reviews\/([^/]+)\/assign$/))) {

@@ -1152,6 +1152,26 @@ export class HrStore {
     return r.rowCount ? mapOcrReview(r.rows[0], {reveal: r.rows[0].status === 'pending'}) : null;
   }
 
+  /** Keep what the user typed on an unconfirmed result, so it survives a reload or another device. */
+  async saveOcrDraft(id, fields = {}) {
+    const cur = await this.pool.query('SELECT * FROM hr_ocr_reviews WHERE id=$1', [id]);
+    if (!cur.rowCount) throw new AppError(404, '找不到辨識結果');
+    const row = cur.rows[0];
+    const merged = revealExtracted(row.extracted || {});
+    for (const [k, max] of Object.entries(OCR_DRAFT_FIELDS[row.category] || {})) {
+      if (fields[k] === undefined) continue;
+      merged[k] = String(fields[k] ?? '').slice(0, max);
+      if (k === 'account') delete merged.accountLast4;
+      if (k === 'nationalId') delete merged.nationalIdMask;
+    }
+    const saved = await this.pool.query(
+      "UPDATE hr_ocr_reviews SET extracted=$2::jsonb, updated_at=now() WHERE id=$1 AND status='pending'",
+      [id, JSON.stringify(sealExtracted(row.category, merged))]
+    );
+    if (!saved.rowCount) throw new AppError(400, '這筆辨識已處理');
+    return {ok: true};
+  }
+
   async confirmOcrReview(id, fields, actor) {
     const cur = await this.pool.query('SELECT * FROM hr_ocr_reviews WHERE id=$1', [id]);
     if (!cur.rowCount) throw new AppError(404, '找不到辨識結果');
@@ -1402,6 +1422,11 @@ function addDaysSafe(date, n) {
 }
 
 
+const OCR_DRAFT_FIELDS = {
+  bank: {bankCode: 10, branch: 80, account: 32, accountName: 80},
+  identity: {nationalId: 20, name: 80, birthDate: 10},
+  resume: {name: 80, phone: 40, birthDate: 10, nationalId: 20, address: 200, education: 2000, experience: 4000, desiredPosition: 80},
+};
 function sealExtracted(category, extracted = {}) {
   const out = {...extracted};
   if (out.account) {

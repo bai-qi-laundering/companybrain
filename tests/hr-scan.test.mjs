@@ -320,6 +320,56 @@ test('batch OCR reads a file again only after it was replaced under the same nam
   }
 });
 
+test('an unconfirmed result keeps edits, and a stored file can be read again', async () => {
+  const prev = process.env.HR_PII_KEY;
+  process.env.HR_PII_KEY = 'ab'.repeat(32);
+  let education = '第一次';
+  let fail = false;
+  const ctx = await start({extract: async () => {
+    if (fail) throw new Error('down');
+    return {name: '吳佩珊', phone: '', birthDate: '', nationalId: 'A123456789', address: '', education, experience: '', desiredPosition: '', warnings: []};
+  }});
+  try {
+    await ctx.api('/api/hr/employees', 'POST', {
+      id: 'W113', name: '吳佩珊', department: '洗滌', job: '洗滌人員', employmentType: '正職', arrivalDate: '2020-01-01',
+    });
+    await writeFile(path.join(process.env.NAS_RESUME_PATH, 'r.pdf'), Buffer.from('resume'));
+    await ctx.hr.insertDocument({
+      id: 'D-r', category: 'resume', relativePath: 'r.pdf', filename: 'r.pdf', size: 6, mtime: 1000, available: true, employeeId: 'W113', suggestions: [],
+    }, null);
+    const read = () => ctx.api('/api/hr/documents/D-r/ocr', 'POST', {});
+    const pending = async () => (await (await ctx.api('/api/hr/state?view=profile&id=W113')).json()).ocrReviews.filter((r) => r.status === 'pending');
+
+    const first = await read();
+    assert.equal(first.status, 200, await first.clone().text());
+    const {id} = await first.json();
+    const patch = await ctx.api('/api/hr/ocr-reviews/' + id, 'PATCH', {education: '手動改過', nationalId: 'B123456780', status: 'confirmed'});
+    assert.equal(patch.status, 200, await patch.clone().text());
+    let rows = await pending();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].extracted.education, '手動改過');
+    assert.equal(rows[0].extracted.nationalId, 'B123456780');
+    assert.equal((await ctx.hr.getEmployee('W113')).education || '', '', 'a draft is not written to the employee');
+    const raw = await ctx.db.query('SELECT extracted FROM hr_ocr_reviews WHERE id=$1', [id]);
+    assert.ok(!JSON.stringify(raw.rows).includes('B123456780'), 'the draft id number is stored encrypted');
+
+    fail = true;
+    assert.equal((await read()).status, 502);
+    assert.equal((await pending())[0].extracted.education, '手動改過', 'a failed reading keeps the earlier result');
+    fail = false;
+    education = '第二次';
+    assert.equal((await read()).status, 200);
+    rows = await pending();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].extracted.education, '第二次');
+    assert.equal((await ctx.api('/api/hr/ocr-reviews/' + id, 'PATCH', {education: 'x'})).status, 400, 'a replaced result cannot be edited');
+  } finally {
+    if (prev == null) delete process.env.HR_PII_KEY;
+    else process.env.HR_PII_KEY = prev;
+    await stop(ctx);
+  }
+});
+
 test('recognized values stay out of the employee list and show only on that employee', async () => {
   const ctx = await start();
   try {
