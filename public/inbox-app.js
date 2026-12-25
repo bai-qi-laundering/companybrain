@@ -5,7 +5,7 @@
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const money = (v) => (v === null || v === undefined || v === '' ? '' : Number(v).toLocaleString('zh-TW', {maximumFractionDigits: 2}));
-  let ctx = {}, meta = null, pending = [], recent = [];
+  let ctx = {}, meta = null, pending = [], recent = [], rootEl = null;
   const FIN_CSS = `
   .fin-tabs{display:flex;gap:8px;margin:4px 0 18px;flex-wrap:wrap}.fin-tabs button{border:1px solid var(--line);border-radius:999px;padding:7px 15px;background:#fff}
   .fin-tabs button.on{background:var(--green);color:#fff;border-color:var(--green)}.fin-badge{display:inline-block;min-width:20px;padding:0 6px;margin-left:6px;border-radius:10px;background:#c0392b;color:#fff;font-size:12px;text-align:center}
@@ -68,7 +68,7 @@
   const typeOptions = (sel) => (meta?.types || []).map((t) => opt(t, t, sel)).join('');
   function summary(d) {
     const f = d.fields || {};
-    if (d.route === 'card') return [f.counterpartyName, f.contact?.name, f.orgName ? '→ ' + f.orgName : ''].filter(Boolean).map(esc).join(' · ');
+    if (d.route === 'card') return [f.counterpartyName, f.contact?.name, (f.keywords || []).length ? '關鍵字：' + f.keywords.join('、') : '', f.orgName ? '→ ' + f.orgName : '（待新增店家）'].filter(Boolean).map(esc).join(' · ');
     if (d.pii && f.docType === '存摺') {
       const who = f.party === 'vendor' ? ('廠商 ' + (f.orgName || '待選')) : (f.employeeId ? '員工 ' + f.employeeId : (f.partyAmbiguous ? '員工或廠商待選' : ''));
       return [f.docType, who, f.accountName, f.accountMasked].filter(Boolean).map(esc).join(' · ');
@@ -85,7 +85,10 @@
     if (t.type === 'hr') return `已歸到 ${t.employeeId} ${t.employeeName || ''} 的${({identity: '身分證', bank: '存摺', license: '駕照', resume: '履歷'})[t.category] || ''}資料夾${t.ocrReviewId ? '（存摺／證件資料請到「員工」確認）' : ''}`;
     if (t.type === 'resignation') return `${t.employeeId} 離職日 ${t.departureDate}；試算表${t.sheet?.written ? '已寫入' : '未寫入（' + (t.sheet?.reason || '') + '）'}`;
     if (t.type === 'salary') return `${t.company} ${t.month}：寫入 ${t.saved} 筆${t.protected ? `，${t.protected} 筆已匯款未覆蓋` : ''} → ${t.storedPath}`;
-    if (t.type === 'card') return `名片 → ${t.orgName}${t.contactAdded ? '（已加聯絡人）' : ''}`;
+    if (t.type === 'card') {
+      const notes = [t.newOrg ? '已新增店家' : '', t.contactAdded ? '已加聯絡人' : '', t.keywordsAdded ? '已加關鍵字' : ''].filter(Boolean);
+      return `名片 → ${t.orgName}${notes.length ? `（${notes.join('、')}）` : ''}`;
+    }
     return d.storedPath ? '→ ' + d.storedPath : '';
   }
 
@@ -100,22 +103,50 @@
     if (ctx.openId) { const id = ctx.openId; ctx.openId = null; openReview(root, id); }
   }
 
+  function docSearchText(d) {
+    const f = d.fields || {};
+    const c = f.contact || {};
+    const t = d.target || {};
+    return [
+      d.originalName, d.storedPath, d.route, ROUTE_LABEL[d.route],
+      f.docType, f.company, f.orgName, f.counterpartyName, f.counterpartyTaxId,
+      f.invoiceNumber, f.date, f.month, f.category, f.description, f.note,
+      f.personName, f.employeeNo, f.employeeId, f.accountName,
+      c.name, c.title, ...(c.phones || []), c.email, c.address,
+      ...(f.keywords || []),
+      t.orgName, t.employeeId, t.employeeName, t.storedPath,
+    ].filter(Boolean).join(' ').normalize('NFKC').toLowerCase();
+  }
+  function filterDocs(list) {
+    const q = String(ctx.query?.() || '').normalize('NFKC').trim().toLowerCase();
+    if (!q) return list;
+    const terms = q.split(/[\s,，、]+/).filter(Boolean);
+    return list.filter((d) => {
+      const hay = docSearchText(d);
+      return terms.every((t) => hay.includes(t));
+    });
+  }
+
   function draw(root, keepProgress) {
+    rootEl = root;
     const prog = keepProgress ? ($('#fin-progress', root)?.innerHTML || '') : '';
+    const q = String(ctx.query?.() || '').trim();
+    const shownPending = filterDocs(pending);
+    const shownRecent = filterDocs(recent);
     root.innerHTML = `<div class="fin-drop" id="fin-drop" tabindex="0" role="button"><b>把任何文件拖到這裡，或點一下選檔案（可一次選很多個）</b>
       <span class="fin-muted">發票、收據、對帳單、報價單、合約、名片、身分證、居留證、駕照、存摺、履歷、離職單、薪資檔都可以。照片、PDF、Excel、CSV，每個 20MB 內。<br>
       財務文件與名錄裡找得到的名片會自動歸檔；身分證、存摺（員工或廠商）、離職單、薪資檔等個人文件一律先加密暫存，等你確認後才歸檔（${esc(meta.purgeDays)} 天沒確認會自動刪除）。
       ${meta.aiReady ? '' : '<br><b style="color:#a33">尚未設定 Gemini，檔案會先收進待確認，請手動選種類。</b>'}${meta.piiKeyConfigured ? '' : '<br><b style="color:#a33">尚未設定 HR_PII_KEY：個人文件無法上傳。</b>'}</span>
       <input type="file" id="fin-file" multiple hidden accept="image/*,.pdf,.xlsx,.xlsm,.xls,.csv"></div>
       <div class="fin-progress" id="fin-progress">${prog}</div>
-      <h2 style="font-size:17px;margin:18px 0 4px">待確認（${pending.length}）</h2>
-      ${pending.length ? '' : '<p class="fin-muted">目前沒有需要確認的文件。</p>'}
-      ${pending.map((d) => `<div class="fin-card"><div class="ib-card-main">${isImage(d) ? `<div class="ib-thumb${d.pii ? ' ib-blur' : ''}" data-thumb="${d.id}"><img loading="lazy" src="${fileUrl(d, true)}" alt=""></div>` : `<div class="ib-thumb">${esc((d.originalName.split('.').pop() || '').toUpperCase())}</div>`}
+      <h2 style="font-size:17px;margin:18px 0 4px">待確認（${shownPending.length}${q && shownPending.length !== pending.length ? `／共 ${pending.length}` : ''}）</h2>
+      ${shownPending.length ? '' : `<p class="fin-muted">${q ? '沒有符合搜尋條件的待確認文件。' : '目前沒有需要確認的文件。'}</p>`}
+      ${shownPending.map((d) => `<div class="fin-card"><div class="ib-card-main">${isImage(d) ? `<div class="ib-thumb${d.pii ? ' ib-blur' : ''}" data-thumb="${d.id}"><img loading="lazy" src="${fileUrl(d, true)}" alt=""></div>` : `<div class="ib-thumb">${esc((d.originalName.split('.').pop() || '').toUpperCase())}</div>`}
         <div><h3>${tag(d)}${esc(d.originalName)}</h3><div class="fin-muted">${summary(d) || (d.status === 'error' ? '辨識失敗' : '')}</div>
         ${(d.questions || []).map((q) => `<div class="fin-q">${esc(q)}</div>`).join('')}</div></div>
         <button class="fin-btn pri" data-review="${d.id}">確認</button></div>`).join('')}
-      ${recent.length ? `<h2 style="font-size:17px;margin:22px 0 6px">最近處理</h2><div class="fin-scroll"><table class="fin-table fin-left ib-recent"><thead><tr><th>檔名</th><th>種類</th><th>結果</th></tr></thead><tbody>
-        ${recent.slice(0, 25).map((d) => `<tr><td>${esc(d.originalName)}</td><td>${tag(d)}</td><td>${esc(outcome(d))}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${shownRecent.length ? `<h2 style="font-size:17px;margin:22px 0 6px">最近處理</h2><div class="fin-scroll"><table class="fin-table fin-left ib-recent"><thead><tr><th>檔名</th><th>種類</th><th>結果</th></tr></thead><tbody>
+        ${shownRecent.slice(0, 25).map((d) => `<tr><td>${esc(d.originalName)}</td><td>${tag(d)}</td><td>${esc(outcome(d))}</td></tr>`).join('')}</tbody></table></div>` : ''}
       <dialog class="fin-dialog" id="fin-dialog"></dialog>`;
     const drop = $('#fin-drop', root), input = $('#fin-file', root);
     drop.onclick = () => input.click();
@@ -146,7 +177,7 @@
       } catch (e) { fail++; lines[i].textContent = `✗ ${files[i].name}：${e.message}`; }
     }
     ctx.notify?.(`完成：${auto} 份自動歸檔、${ask} 份待確認${dup ? `、${dup} 份重複` : ''}${fail ? `、${fail} 份失敗` : ''}`);
-    await load(); draw(root, true);
+    await load(); draw(root, true); ctx.onSaved?.();
     if (pending.length) openReview(root, pending[0].id);
   }
 
@@ -235,17 +266,22 @@
   }
   function cardForm(f) {
     const c = f.contact || {};
-    return `<label>歸到名錄的對象<select name="orgId">${orgOptions(f.orgId, '（新增對象）')}</select></label>
-      <label>名片上的公司<input name="counterpartyName" value="${esc(f.counterpartyName || '')}"></label>
+    const suggestedName = f.counterpartyName || f.suggestedName || '';
+    const suggestedKind = f.suggestedKind || (meta.kinds || [])[0] || '其他';
+    return `<label>歸到名錄的對象<select name="orgId">${orgOptions(f.orgId, '（＋ 新增名片上的店家）')}</select></label>
+      <label>名片上的店家／公司<input name="counterpartyName" value="${esc(f.counterpartyName || '')}"></label>
       <div class="wide ib-new" style="display:${f.orgId ? 'none' : 'grid'};grid-template-columns:1fr 1fr;gap:10px">
-        <label>新對象名稱<input name="newName" value="${esc(f.counterpartyName || '')}"></label>
-        <label>新對象種類<select name="newKind">${(meta.kinds || []).map((k) => opt(k, k, '')).join('')}</select></label></div>
+        <label>新店家名稱<input name="newName" value="${esc(suggestedName)}" placeholder="將依此名稱建立店家"></label>
+        <label>新店家種類<select name="newKind">${(meta.kinds || []).map((k) => opt(k, k, suggestedKind)).join('')}</select></label></div>
       <label>姓名<input name="cName" value="${esc(c.name || '')}"></label>
       <label>職稱<input name="cTitle" value="${esc(c.title || '')}"></label>
       <label>電話（多支用、分隔）<input name="cPhones" value="${esc((c.phones || []).join('、'))}"></label>
       <label>Email<input name="cEmail" value="${esc(c.email || '')}"></label>
-      <label class="wide">地址<input name="cAddress" value="${esc(c.address || '')}"></label>
-      <div class="wide ib-note">圖片會放到該對象資料夾的「名片」，聯絡人加到名錄的「聯絡人」（同電話／Email 不重複加）。</div>`;
+      <label>統編（選填）<input name="counterpartyTaxId" value="${esc(f.counterpartyTaxId || '')}" maxlength="8" inputmode="numeric"></label>
+      <label>地址<input name="cAddress" value="${esc(c.address || '')}"></label>
+      <label class="wide">名片關鍵字（營業項目／服務／產品，用、分隔，可用來搜尋店家）<input name="cKeywords" value="${esc((f.keywords || []).join('、'))}" placeholder="例如：鍋爐維修、蒸汽管路、洗劑"></label>
+      <label class="wide">營業說明／備註（選填）<input name="cDescription" value="${esc(f.description || '')}"></label>
+      <div class="wide ib-note">若名錄找不到該店家，直接按「確認並歸檔」就會新增店家，並把名片圖片放進該店家資料夾的「名片」、聯絡人與名片關鍵字一併寫入名錄供全站搜尋。</div>`;
   }
   function hrForm(f, t) {
     return `<label>是哪位員工的文件<select name="employeeId">${empOptions(f.employeeId)}</select></label>
@@ -327,7 +363,18 @@
         if (el.orgId) el.orgId.addEventListener('change', refreshMachines);
         refreshMachines();
       }
-      if (r === 'card') el.orgId.onchange = () => { $('.ib-new', dlg).style.display = el.orgId.value ? 'none' : 'grid'; };
+      if (r === 'card') {
+        el.orgId.onchange = () => { $('.ib-new', dlg).style.display = el.orgId.value ? 'none' : 'grid'; };
+        if (el.counterpartyName && el.newName) {
+          let synced = el.newName.value;
+          el.counterpartyName.oninput = () => {
+            if (!el.newName.value || el.newName.value === synced) {
+              el.newName.value = el.counterpartyName.value;
+              synced = el.newName.value;
+            }
+          };
+        }
+      }
       if (type === '存摺') {
         const syncParty = () => {
           const party = form.querySelector('input[name=party]:checked')?.value || '';
@@ -379,7 +426,7 @@
       wire();
     };
     wire();
-    const next = async () => { await load(); draw(root, true); if (pending.length) openReview(root, pending[0].id); else ctx.notify?.('全部確認完了'); };
+    const next = async () => { await load(); draw(root, true); ctx.onSaved?.(); if (pending.length) openReview(root, pending[0].id); else ctx.notify?.('全部確認完了'); };
     form.onsubmit = async (e) => {
       e.preventDefault();
       if (!type) { ctx.notify?.('請選文件種類'); return; }
@@ -404,7 +451,19 @@
           else if (f.repairLink) payload.repairLink = f.repairLink;
         } else { payload.machines = []; payload.repairLink = null; }
       }
-      else if (r === 'card') payload = {...payload, orgId: el.orgId.value || null, newOrg: el.orgId.value ? null : {name: el.newName.value, kind: el.newKind.value}, contact: {name: el.cName.value, title: el.cTitle.value, phones: el.cPhones.value.split(/[、,，]/), email: el.cEmail.value, address: el.cAddress.value}};
+      else if (r === 'card') {
+        const kws = (el.cKeywords?.value || '').split(/[、,，;；\n]/).map((s) => s.trim()).filter(Boolean);
+        payload = {
+          ...payload,
+          orgId: el.orgId.value || null,
+          counterpartyName: el.counterpartyName?.value || '',
+          counterpartyTaxId: el.counterpartyTaxId?.value || null,
+          description: el.cDescription?.value || '',
+          keywords: kws,
+          newOrg: el.orgId.value ? null : {name: (el.newName.value || el.counterpartyName?.value || '').trim(), kind: el.newKind.value, keywords: kws},
+          contact: {name: el.cName.value, title: el.cTitle.value, phones: el.cPhones.value.split(/[、,，]/), email: el.cEmail.value, address: el.cAddress.value},
+        };
+      }
       else if (r === 'hr' && type === '存摺') {
         const party = form.querySelector('input[name=party]:checked')?.value || '';
         if (party !== 'employee' && party !== 'vendor') { ctx.notify?.('請選擇要歸到員工或廠商'); return; }
@@ -446,6 +505,10 @@
       ctx = options || {}; ensureCss();
       if (!root) return;
       if (!ctx.nasMode) { root.innerHTML = '<div class="empty">收件匣需要連上 NAS 並登入後才能使用。</div>'; return; }
+      if (options?.preserve && rootEl === root && meta && !$('#fin-dialog[open]', root)) {
+        draw(root, true);
+        return;
+      }
       paint(root);
     },
   };

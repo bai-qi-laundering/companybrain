@@ -52,15 +52,16 @@ export const INBOX_SCHEMA = {
     contactPhones: {type: 'array', items: {type: 'string'}},
     contactEmail: {type: ['string', 'null']},
     contactAddress: {type: ['string', 'null']},
+    cardKeywords: {type: 'array', items: {type: 'string'}},
     departureDate: {type: ['string', 'null']},
   },
-  required: [...CLASSIFY_SCHEMA.required, 'personName', 'employeeNo', 'contactName', 'contactTitle', 'contactPhones', 'contactEmail', 'contactAddress', 'departureDate'],
+  required: [...CLASSIFY_SCHEMA.required, 'personName', 'employeeNo', 'contactName', 'contactTitle', 'contactPhones', 'contactEmail', 'contactAddress', 'cardKeywords', 'departureDate'],
 };
 
 export function inboxPrompt(opts) {
   return classifyPrompt(opts) + `
 這個收件匣什麼檔案都收，docType 也可以是：
-- 名片：公司名片。counterpartyName 填名片上的公司名稱、counterpartyTaxId 填統編（有才填）；contactName、contactTitle、contactPhones（電話、手機都放進陣列）、contactEmail、contactAddress 填名片上的人與聯絡方式。orgId 只在公司名稱和「已知對象」完全一樣時才填。
+- 名片：公司或店家名片。counterpartyName 填名片上的店家／公司名稱、counterpartyTaxId 填統編（有才填）；contactName、contactTitle、contactPhones（電話、手機、傳真都放進陣列）、contactEmail、contactAddress 填名片上的人與聯絡方式；cardKeywords 填名片上的營業項目、服務內容、販售品項、專長、品牌等可供搜尋的關鍵字（每個詞精簡，沒有就填 []）；description 填名片上的營業項目或主要文字摘要。orgId 只在公司名稱和「已知對象」完全一樣時才填。
 - 身分證（中華民國國民身分證正面或反面）、居留證（外籍人士居留證）、駕照、存摺（銀行存摺封面／帳戶資料頁）、履歷（應徵履歷表）。
 - 離職單：離職申請書、離職證明、離職切結書等員工離職文件；departureDate 填文件上的最後在職日或離職日（YYYY-MM-DD，民國年換成西元）。
 - 薪資檔：多位員工的薪資明細或薪資表。
@@ -328,21 +329,87 @@ const PLACEHOLDER = /^(—|-|－|尚未提供|無|未提供|n\/a)?$/i;
 const digits = (s) => String(s || '').replace(/\D/g, '');
 /** 把名片聯絡人加到對象的「聯絡人」欄；同電話或同 email 已存在就不重複加。 */
 export function mergeContact(existing, c) {
+  const line = contactLine(c);
   const cur = String(existing || '').trim();
-  if (PLACEHOLDER.test(cur)) return {contact: contactLine(c), added: true};
+  if (!line) return {contact: cur, added: false};
+  if (PLACEHOLDER.test(cur)) return {contact: line, added: true};
   const curDigits = digits(cur);
   const dup = (c.email && cur.toLowerCase().includes(c.email.toLowerCase())) || c.phones.some((p) => digits(p).length >= 6 && curDigits.includes(digits(p)));
-  if (dup) return {contact: cur, added: false};
-  return {contact: (cur + '\n' + contactLine(c)).slice(0, 2000), added: true};
+  if (dup) {
+    if (c.address && !cur.includes(c.address)) return {contact: (cur + ' ' + c.address).slice(0, 2000), added: true};
+    return {contact: cur, added: false};
+  }
+  return {contact: (cur + '\n' + line).slice(0, 2000), added: true};
+}
+
+export function cleanCardKeywords(raw, {company = '', contactName = ''} = {}) {
+  const list = Array.isArray(raw) ? raw : String(raw || '').split(/[、,，;；/\n\r]+/);
+  const skip = new Set([normKey(company), normKey(contactName)].filter(Boolean));
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const kw = clip(item, 100);
+    const key = normKey(kw);
+    if (!kw || !key || skip.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(kw);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+export function mergeCardKeywords(existing = [], incoming = [], {company = '', contactName = ''} = {}) {
+  const base = Array.isArray(existing) ? existing.map((k) => clip(k, 100)).filter(Boolean) : [];
+  const skip = new Set([normKey(company), normKey(contactName), ...base.map(normKey)].filter(Boolean));
+  const next = [...base];
+  let added = false;
+  for (const kw of cleanCardKeywords(incoming, {company, contactName})) {
+    const key = normKey(kw);
+    if (!key || skip.has(key) || next.length >= 20) continue;
+    skip.add(key);
+    next.push(kw);
+    added = true;
+  }
+  return {keywords: next.slice(0, 20), added};
+}
+
+export function guessCardKind(text = '', kinds = []) {
+  const s = String(text || '');
+  const pick = (k) => (!kinds.length || kinds.includes(k)) ? k : (kinds[0] || '其他');
+  if (/飯店|酒店|旅館|商旅|旅店|民宿|渡假|會館/.test(s)) return pick('飯店');
+  if (/餐廳|餐飲|食堂|火鍋|燒肉|料理|廚房|居酒屋|茶餐廳|牛排|早午餐|小吃|宴會/.test(s)) return pick('餐廳');
+  if (/化工|化學|洗劑|清潔劑|界面活性|漂白|原料|塑料|包材|紙器|袋/.test(s)) return pick('原料商');
+  if (/設備|機械|機電|電機|鍋爐|烘乾|洗衣機|整燙|天車|空壓|冷氣|冷凍|空調|幫浦|泵|五金|工具|零件|備品|自動化|儀器/.test(s)) return pick('設備商');
+  if (/工程|維修|修繕|水電|營造|裝潢|建築|消防|機電工程|焊接|配管|鐵工|環保/.test(s)) return pick('維修工程');
+  return pick('其他');
 }
 
 export function cardFields(raw, organizations, rules) {
   const contact = cleanContact({name: raw?.contactName, title: raw?.contactTitle, phones: raw?.contactPhones, email: raw?.contactEmail, address: raw?.contactAddress});
   const company = clip(raw?.counterpartyName);
   const taxId = /^\d{8}$/.test(String(raw?.counterpartyTaxId || '')) ? String(raw.counterpartyTaxId) : null;
+  const rawKeywords = Array.isArray(raw?.cardKeywords) ? raw.cardKeywords : (Array.isArray(raw?.keywords) ? raw.keywords : []);
+  const desc = clip(raw?.description, 300);
+  const keywords = cleanCardKeywords(rawKeywords.length ? rawKeywords : (desc ? desc.split(/[、,，;；/\n\r]+/) : []), {company, contactName: contact.name});
   const m = matchOrganization({counterpartyName: company, counterpartyTaxId: taxId, orgId: raw?.orgId || null}, organizations, rules);
   const exact = ['taxId', 'rule', 'name'].includes(m.how);
-  return {docType: CARD_TYPE, counterpartyName: company || null, counterpartyTaxId: taxId, contact, orgId: m.org?.id || null, orgName: m.org?.name || null, orgKind: m.org?.kind || null, match: m.how, exact};
+  const suggestedName = company || (contact.name ? `${contact.name}（名片）` : '');
+  const suggestedKind = m.org?.kind || guessCardKind([company, desc, ...keywords, contact.title].filter(Boolean).join(' '));
+  return {
+    docType: CARD_TYPE,
+    counterpartyName: company || null,
+    counterpartyTaxId: taxId,
+    contact,
+    keywords,
+    description: desc || '',
+    suggestedName: suggestedName || null,
+    suggestedKind,
+    orgId: m.org?.id || null,
+    orgName: m.org?.name || null,
+    orgKind: m.org?.kind || null,
+    match: m.how,
+    exact,
+  };
 }
 
 /** 個人文件的建議欄位（不含任何證號或銀行帳號）。存摺同時比對員工與廠商。 */
@@ -383,8 +450,23 @@ export async function writeUnique(dirRel, filename, buf) {
   return path.posix.join(dirRel, u.filename);
 }
 
-/** 名片：圖片放到對象資料夾的「名片」，聯絡人加進名錄。 */
-export async function fileCard({store, org, contact, buf, srcRel, originalName, actor}) {
+export function mergeCardMemo(existing, {description = '', keywords = [], taxId = ''} = {}) {
+  const cur = String(existing || '').trim();
+  const base = /^由名片建立$/.test(cur) ? '' : cur;
+  const parts = [];
+  const desc = clip(description, 300);
+  if (desc && !base.includes(desc)) parts.push(desc);
+  if (taxId && /^\d{8}$/.test(String(taxId)) && !base.includes(String(taxId))) parts.push(`統編：${taxId}`);
+  const missingKw = (keywords || []).filter((k) => k && !base.includes(k));
+  if (!desc && missingKw.length) parts.push(`營業項目：${missingKw.join('、')}`);
+  if (!parts.length) return {memo: cur, updated: false};
+  const addedText = parts.join('；');
+  const next = base ? `${base}\n${addedText}` : addedText;
+  return {memo: next.slice(0, 2000), updated: next !== cur};
+}
+
+/** 名片：圖片放到對象資料夾的「名片」，聯絡人與名片關鍵字加進名錄。 */
+export async function fileCard({store, org, contact, keywords = [], description = '', taxId = null, buf, srcRel, originalName, actor}) {
   const entity = await resolveEntityFolder({store, kind: orgDirectoryKind(org), entityId: org.id, entityName: org.name, create: true});
   const ext = path.extname(originalName || '').toLowerCase() || '.jpg';
   const name = `${taipeiToday()}_${contact.name || '名片'}${ext}`;
@@ -400,18 +482,36 @@ export async function fileCard({store, org, contact, buf, srcRel, originalName, 
   } else {
     storedPath = await writeUnique(dirRel, name, buf);
   }
-  let added = false;
-  if (contact.name || contact.phones.length || contact.email) {
+  let added = false, keywordsAdded = false;
+  const hasContact = Boolean(contact.name || contact.phones.length || contact.email || contact.address);
+  const cleanKw = cleanCardKeywords(keywords, {company: org.name, contactName: contact.name});
+  if (hasContact || cleanKw.length || description || taxId || contact.title) {
     const state = await store.read();
+    let changed = false;
     const orgs = state.organizations.map((o) => {
       if (o.id !== org.id) return o;
-      const r = mergeContact(o.contact, contact);
-      added = r.added;
-      return r.added ? {...o, contact: r.contact} : o;
+      const next = {...o};
+      if (hasContact) {
+        const r = mergeContact(o.contact, contact);
+        if (r.added) { next.contact = r.contact; added = true; changed = true; }
+      }
+      if (contact.title && PLACEHOLDER.test(String(o.role || '').trim())) {
+        next.role = contact.title;
+        changed = true;
+      }
+      if (cleanKw.length) {
+        const kw = mergeCardKeywords(o.keywords, cleanKw, {company: o.name, contactName: contact.name});
+        if (kw.added) { next.keywords = kw.keywords; keywordsAdded = true; changed = true; }
+      }
+      if (description || taxId || cleanKw.length) {
+        const mm = mergeCardMemo(o.memo, {description, keywords: cleanKw, taxId});
+        if (mm.updated) { next.memo = mm.memo; changed = true; }
+      }
+      return changed ? next : o;
     });
-    if (added) await store.save(state.revision, {...state, organizations: orgs}, actor);
+    if (changed) await store.save(state.revision, {...state, organizations: orgs}, actor);
   }
-  return {storedPath, contactAdded: added};
+  return {storedPath, contactAdded: added, keywordsAdded};
 }
 
 export function salaryDest(company, month, originalName) {

@@ -9,7 +9,10 @@ import {Store} from '../backend/store.mjs';
 import {HrStore} from '../backend/hr-store.mjs';
 import {createHandler} from '../backend/app.mjs';
 import {openPglite} from '../scripts/pglite-pool.mjs';
-import {InboxStore, routeOf, suggestEmployee, suggestPassbookParty, passbookPreview, mergeContact, cleanContact, detectSalary, encryptBlob, decryptBlob, INBOX_TYPES} from '../backend/inbox.mjs';
+import {InboxStore, routeOf, suggestEmployee, suggestPassbookParty, passbookPreview, mergeContact, cleanContact, cleanCardKeywords, mergeCardKeywords, guessCardKind, cardFields, detectSalary, encryptBlob, decryptBlob, INBOX_TYPES} from '../backend/inbox.mjs';
+import {searchOrganizations} from '../backend/search.mjs';
+import {resolveOrganization} from '../backend/organizations.mjs';
+import {retrieve} from '../backend/assistant.mjs';
 import {decryptSecret} from '../backend/hr-crypto.mjs';
 import {createResignationSheet, locateDeparture} from '../backend/inbox-resign.mjs';
 import {orgDirectoryKind, CLIENT_KINDS} from '../backend/directory-docs.mjs';
@@ -26,7 +29,7 @@ const REST = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000012';
 const KEY = 'ab'.repeat(32);
 const SECRET = 'SECRET-ID-BYTES-A123456789';
 
-const blank = {docType: '其他', counterpartyName: null, counterpartyTaxId: null, sellerTaxId: null, buyerTaxId: null, sellerName: null, buyerName: null, orgId: null, invoiceNumber: null, date: null, month: null, net: null, tax: null, total: null, category: null, description: '', confidence: 0.95, uncertainties: [], personName: null, employeeNo: null, contactName: null, contactTitle: null, contactPhones: [], contactEmail: null, contactAddress: null, departureDate: null};
+const blank = {docType: '其他', counterpartyName: null, counterpartyTaxId: null, sellerTaxId: null, buyerTaxId: null, sellerName: null, buyerName: null, orgId: null, invoiceNumber: null, date: null, month: null, net: null, tax: null, total: null, category: null, description: '', confidence: 0.95, uncertainties: [], personName: null, employeeNo: null, contactName: null, contactTitle: null, contactPhones: [], contactEmail: null, contactAddress: null, cardKeywords: [], departureDate: null};
 
 function multipart(files, boundary = '----InboxBound') {
   const chunks = [];
@@ -144,6 +147,15 @@ test('pure helpers: routes, employee match, contact merge, salary detection, blo
   assert.equal(mergeContact('尚未提供', c).contact, '張三（業務） 0912-345-678 a@b.tw');
   assert.equal(mergeContact('王小姐 0912345678', c).added, false, 'same phone is not added twice');
   assert.match(mergeContact('王小姐', c).contact, /^王小姐\n張三/);
+  assert.deepEqual(cleanCardKeywords('蒸汽鍋爐維修、熱交換器、宏達鍋爐、陳師傅、蒸汽鍋爐維修', {company: '宏達鍋爐', contactName: '陳師傅'}), ['蒸汽鍋爐維修', '熱交換器']);
+  assert.deepEqual(mergeCardKeywords(['洗劑'], ['雙氧水', '洗劑', '鹼片'], {company: '永福化工'}), {keywords: ['洗劑', '雙氧水', '鹼片'], added: true});
+  assert.equal(guessCardKind('宏達鍋爐機電行 蒸汽鍋爐維修'), '設備商');
+  assert.equal(guessCardKind('山海樓精緻餐廳 私廚料理'), '餐廳');
+  assert.equal(guessCardKind('永福化工 洗劑 雙氧水'), '原料商');
+  const cf = cardFields({docType: '名片', counterpartyName: '新天地五金行', contactName: '郭先生', contactPhones: ['07-555-6666'], cardKeywords: ['不鏽鋼管件', '閥門'], description: '白鐵管件與氣動閥門'}, [], []);
+  assert.equal(cf.suggestedName, '新天地五金行');
+  assert.equal(cf.suggestedKind, '設備商');
+  assert.deepEqual(cf.keywords, ['不鏽鋼管件', '閥門']);
   assert.equal(detectSalary([{name: 'x', rows: [['計算月份', '員工編號', '員工姓名', '實領薪資'], ['2026-10', 'A1', '王', '30000']]}]).months[0], '2026-10');
   assert.equal(detectSalary([{name: 'x', rows: [['姓名', '本薪', '勞保', '實發']]}]).isSalary, true);
   assert.equal(detectSalary([{name: 'x', rows: [['品名', '數量']]}]).isSalary, false);
@@ -311,26 +323,88 @@ test('without HR_PII_KEY personal documents are refused and nothing is stored', 
 
 test('business cards: exact match auto-files into the org 名片 folder and adds the contact; unknown company asks', async () => {
   const ctx = await start({answers: {
-    'card1.jpg': {docType: '名片', counterpartyName: '永福化工', contactName: '張三', contactTitle: '業務', contactPhones: ['0912-345-678'], contactEmail: 'zhang@yf.tw'},
-    'card2.jpg': {docType: '名片', counterpartyName: '新開的餐廳', contactName: '李四', contactPhones: ['02-2222-3333']},
+    'card1.jpg': {docType: '名片', counterpartyName: '永福化工', counterpartyTaxId: '24681357', contactName: '張三', contactTitle: '業務經理', contactPhones: ['0912-345-678'], contactEmail: 'zhang@yf.tw', contactAddress: '高雄市仁武區工業路88號', cardKeywords: ['雙氧水', '工業用鹼片', '漂白助劑'], description: '專營工業洗劑、雙氧水與漂白助劑'},
+    'card2.jpg': {docType: '名片', counterpartyName: '新開的餐廳', contactName: '李四', contactTitle: '店長', contactPhones: ['02-2222-3333'], contactAddress: '台北市中山區南京東路10號', cardKeywords: ['法式料理', '桌巾送洗'], description: '法式料理私廚'},
     'card3.jpg': {docType: '名片', counterpartyName: '永福化工', contactName: '王五', confidence: 0.6},
+    'card4.jpg': {docType: '名片', counterpartyName: '宏達鍋爐機電行', counterpartyTaxId: '87654321', contactName: '陳師傅', contactTitle: '技師', contactPhones: ['0933-111-222', '07-333-4444'], contactEmail: 'boiler@hd.tw', contactAddress: '高雄市三民區建工路100號', cardKeywords: ['蒸汽鍋爐維修', '熱交換器', '管路焊接'], description: '專業蒸汽鍋爐維修保養、熱交換器清洗'},
+    'card5.jpg': {docType: '名片', counterpartyName: '宏達鍋爐機電行有限公司', counterpartyTaxId: '87654321', contactName: '林小姐', contactTitle: '會計', contactPhones: ['07-333-4445'], cardKeywords: ['鍋爐零件']},
   }});
   try {
-    const r = await ctx.up(['card1.jpg', 'c1'], ['card2.jpg', 'c2'], ['card3.jpg', 'c3']);
-    const [c1, c2, c3] = r.body.documents;
+    const r = await ctx.up(['card1.jpg', 'c1'], ['card2.jpg', 'c2'], ['card3.jpg', 'c3'], ['card4.jpg', 'c4']);
+    const [c1, c2, c3, c4] = r.body.documents;
     assert.equal(c1.status, 'filed', JSON.stringify(c1.questions));
     assert.match(c1.storedPath, new RegExp(`^廠商/${VENDOR}_永福化工/名片/.+_張三\\.jpg$`));
     const st = await (await ctx.api('/api/state')).json();
-    assert.equal(st.organizations.find((o) => o.id === VENDOR).contact, '張三（業務） 0912-345-678 zhang@yf.tw');
+    const yf = st.organizations.find((o) => o.id === VENDOR);
+    assert.equal(yf.contact, '張三（業務經理） 0912-345-678 zhang@yf.tw 高雄市仁武區工業路88號');
+    assert.deepEqual(yf.keywords, ['雙氧水', '工業用鹼片', '漂白助劑']);
+    assert.match(yf.memo, /專營工業洗劑/);
+    assert.match(yf.memo, /24681357/);
+    // 名片關鍵字可透過搜尋找到既有廠商
+    const yfHits = searchOrganizations(st, '雙氧水');
+    assert.equal(yfHits[0]?.org.id, VENDOR);
+    assert.equal(yfHits[0]?.matchType, 'keyword');
+
     assert.equal(c2.status, 'needs_review');
     assert.ok(c2.questions.some((q) => q.includes('名錄裡找不到')));
+    assert.equal(c2.fields.suggestedKind, '餐廳');
+    assert.deepEqual(c2.fields.keywords, ['法式料理', '桌巾送洗']);
     assert.equal(c3.status, 'needs_review', 'low confidence asks');
-    // 新公司：建立對象（餐廳 → 客人資料夾）
-    const done = await (await ctx.api(`/api/inbox/${c2.id}/confirm`, 'POST', {docType: '名片', newOrg: {name: '新開的餐廳', kind: '餐廳'}, contact: {name: '李四', phones: ['02-2222-3333']}})).json();
+
+    // 新公司：直接按確認（即使未手動覆寫 newOrg，也會用名片辨識出的店家名稱與分類建立店家並帶入關鍵字）
+    const done = await (await ctx.api(`/api/inbox/${c2.id}/confirm`, 'POST', {docType: '名片', newOrg: {name: '新開的餐廳', kind: '餐廳'}, contact: {name: '李四', title: '店長', phones: ['02-2222-3333'], address: '台北市中山區南京東路10號'}})).json();
     assert.equal(done.document.status, 'filed');
+    assert.equal(done.result.newOrg, true);
+    assert.equal(done.result.keywordsAdded, true);
     assert.match(done.document.storedPath, /^客戶\/[0-9a-f-]{36}_新開的餐廳\/名片\//);
     const st2 = await (await ctx.api('/api/state')).json();
-    assert.equal(st2.organizations.find((o) => o.name === '新開的餐廳').contact, '李四 02-2222-3333');
+    const newRest = st2.organizations.find((o) => o.name === '新開的餐廳');
+    assert.equal(newRest.contact, '李四（店長） 02-2222-3333 台北市中山區南京東路10號');
+    assert.equal(newRest.role, '店長');
+    assert.deepEqual(newRest.keywords, ['法式料理', '桌巾送洗']);
+    assert.equal(searchOrganizations(st2, '法式料理')[0]?.org.id, newRest.id);
+
+    // 另一張未知店家名片（c4）：不傳 newOrg 也能直接依名片辨識欄位自動建立店家、儲存關鍵字並歸檔
+    assert.equal(c4.status, 'needs_review');
+    assert.equal(c4.fields.suggestedName, '宏達鍋爐機電行');
+    assert.equal(c4.fields.suggestedKind, '設備商');
+    assert.deepEqual(c4.fields.keywords, ['蒸汽鍋爐維修', '熱交換器', '管路焊接']);
+    const done4 = await (await ctx.api(`/api/inbox/${c4.id}/confirm`, 'POST', {docType: '名片'})).json();
+    assert.equal(done4.document.status, 'filed');
+    assert.equal(done4.result.orgName, '宏達鍋爐機電行');
+    assert.equal(done4.result.newOrg, true);
+    assert.match(done4.document.storedPath, /^廠商\/[0-9a-f-]{36}_宏達鍋爐機電行\/名片\//);
+    const st3 = await (await ctx.api('/api/state')).json();
+    const boiler = st3.organizations.find((o) => o.name === '宏達鍋爐機電行');
+    assert.ok(boiler);
+    assert.equal(boiler.kind, '設備商');
+    assert.deepEqual(boiler.keywords, ['蒸汽鍋爐維修', '熱交換器', '管路焊接']);
+    assert.match(boiler.contact, /陳師傅（技師）/);
+    assert.match(boiler.contact, /0933-111-222/);
+    assert.match(boiler.contact, /高雄市三民區建工路100號/);
+    assert.match(boiler.memo, /87654321/);
+
+    // 用名片上的關鍵字、聯絡人、電話、地址、統編都能搜尋到這家新店家，且 AI 查詢也能定位到該店家
+    for (const kw of ['蒸汽鍋爐維修', '熱交換器', '管路焊接', '陳師傅', '0933-111-222', '建工路100號', '87654321']) {
+      const hits = searchOrganizations(st3, kw);
+      assert.equal(hits[0]?.org.id, boiler.id, `expected searching "${kw}" to find 宏達鍋爐機電行`);
+    }
+    assert.equal(resolveOrganization(null, st3.organizations, '請問熱交換器廠商是誰', st3)?.id, boiler.id);
+    const ev = retrieve(st3, {keywords: ['蒸汽鍋爐維修'], orgIds: []}, '蒸汽鍋爐維修找哪家');
+    assert.equal(ev.organizations[0]?.id, boiler.id);
+
+    // 同統編／同店家的第二張名片（c5）上傳時，因為已學到規則與建立店家，能直接匹配既有店家自動歸檔、不重複建檔，並把新關鍵字補進去
+    const r5 = await ctx.up(['card5.jpg', 'c5']);
+    const [c5] = r5.body.documents;
+    assert.equal(c5.status, 'filed');
+    assert.equal(c5.fields.orgId, boiler.id);
+    const st4 = await (await ctx.api('/api/state')).json();
+    assert.equal(st4.organizations.filter((o) => o.name.includes('宏達鍋爐')).length, 1, 'should not create duplicate organization');
+    const boilerAfter = st4.organizations.find((o) => o.id === boiler.id);
+    assert.ok(boilerAfter.keywords.includes('鍋爐零件'));
+    assert.match(boilerAfter.contact, /林小姐（會計）/);
+    assert.equal(searchOrganizations(st4, '鍋爐零件')[0]?.org.id, boiler.id);
+
     // 待確認的暫存檔已搬走
     assert.equal((await walk(path.join(ctx.share, '財務收件匣', '待確認'))).length, 1, 'only card3 left in staging');
   } finally { await ctx.stop(); }
