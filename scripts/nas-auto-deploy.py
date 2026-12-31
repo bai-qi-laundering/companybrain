@@ -30,7 +30,7 @@ FILES = ("backend/garment-notify.mjs", "backend/app.mjs", "backend/assistant.mjs
          "backend/hr-leave.mjs", "backend/hr-purge.mjs", "backend/hr-twid.mjs", "backend/hr-sheet-newcomers.mjs",
          "backend/hr-sheet-sync.mjs", "backend/hr-sheet-write.mjs", "backend/http-send.mjs", "backend/search.mjs",
          "backend/hr-excel/cli.py", "backend/hr-excel/leave_excel.py", "backend/hr-excel/recruitment_excel.py",
-         "backend/quotations.mjs", "backend/quotation-routes.mjs", "backend/quotation-xlsx.mjs", "backend/billing-prices.mjs", "scripts/import-quotations.mjs",
+         "backend/quotations.mjs", "backend/quotation-routes.mjs", "backend/quotation-xlsx.mjs", "backend/billing-prices.mjs", "backend/price-sheet-mapping.mjs", "backend/price-sheet-mapping.json", "backend/price-sheet-sync.mjs", "scripts/import-quotations.mjs", "scripts/sync-price-sheet.mjs",
          "public/hr-app.js", "public/hr.css", "public/finance-app.js", "public/inbox-app.js", "public/repairs-app.js",
          "public/quotation-app.js", "public/quotation.css", "public/quotation-assets.js", "public/quotation-logo.jpg", "public/quotation-qr.png", "public/html2canvas.min.js", "public/jspdf.umd.min.js",
          "backend/package.json", "backend/package-lock.json",

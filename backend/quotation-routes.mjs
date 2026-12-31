@@ -5,6 +5,8 @@ import {
   QuotationStore, applyOfficialQuote, decorateQuotations, emptyPayload, normalizePayload, previewApply, validateQuotationInput,
 } from './quotations.mjs';
 import {buildQuotationXlsx} from './quotation-xlsx.mjs';
+import {MappingStore} from './price-sheet-mapping.mjs';
+import {applyBulkDiff, buildBulkDiff, formatBulkReport} from './price-sheet-sync.mjs';
 
 const send = (req, res, status, body) => sendJson(res, status, body, req);
 
@@ -54,15 +56,53 @@ export async function handleQuotations(req, res, {
     res.end(buffer);
     return true;
   }
+
+  const mappingStore = new MappingStore(quotations.pool);
+  const loadCatalog = billing?.loadCatalog || (() => loadBillingCatalog());
+  const writeSheet = billing?.appendRows || ((rows) => appendPriceSheetRows({spreadsheetId: priceSheetId(), rows}));
+  const loadMapping = async () => (await mappingStore.load()).mapping;
+
+  if (p === '/api/quotations/price-sheet-mapping' && method === 'GET') {
+    return send(req, res, 200, await mappingStore.load()), true;
+  }
+  if (p === '/api/quotations/price-sheet-mapping' && method === 'PUT') {
+    const body = await readJson(req, 400_000);
+    const saved = await mappingStore.saveOverride(body.mapping || body);
+    return send(req, res, 200, {...await mappingStore.load(), saved}), true;
+  }
+  if (p === '/api/quotations/price-sheet-sync' && (method === 'GET' || method === 'POST')) {
+    const body = method === 'POST' ? await readJson(req) : {};
+    const apply = method === 'POST' && body.apply === true;
+    if (apply && body.confirm !== true) throw new AppError(400, '寫入價格總表前請確認 dry-run 預覽');
+    const state = await store.read();
+    await quotations.ensure();
+    const catalog = await loadCatalog();
+    const mapping = await loadMapping();
+    catalog.mapping = mapping;
+    const diff = buildBulkDiff({
+      organizations: state.organizations,
+      quotations: await quotations.listAll(),
+      catalog,
+      mapping,
+    });
+    if (!apply) {
+      return send(req, res, 200, {...diff, dryRun: true, report: formatBulkReport(diff)}), true;
+    }
+    const result = await applyBulkDiff({
+      diff, quotations, store, sheetWriter: writeSheet, actor: session?.username || 'admin',
+    });
+    if (result.error) throw new AppError(502, result.error);
+    return send(req, res, 200, {
+      ...diff, dryRun: false, report: formatBulkReport({...diff, dryRun: false}), ...result,
+    }), true;
+  }
+
   if (!listMatch && !previewUnsaved && !oneMatch && !dupMatch && !previewMatch && !applyMatch) return false;
 
   const orgId = decodeURIComponent((listMatch || previewUnsaved || oneMatch || dupMatch || previewMatch || applyMatch)[1]);
   const state = await store.read();
   const org = clientOrg(state.organizations, orgId);
   await quotations.ensure();
-
-  const loadCatalog = billing?.loadCatalog || (() => loadBillingCatalog());
-  const writeSheet = billing?.appendRows || ((rows) => appendPriceSheetRows({spreadsheetId: priceSheetId(), rows}));
 
   if (listMatch && method === 'GET') {
     const listed = decorateQuotations(await quotations.list(org.id));
@@ -72,16 +112,20 @@ export async function handleQuotations(req, res, {
     const body = await readJson(req);
     const {fields, payload} = asQuote({...body, payload: body.payload || emptyPayload({orgName: org.name, category: body.category})}, org);
     const saved = await quotations.insert(org.id, fields, payload);
-    return send(req, res, 200, {quotation: saved}), true;
+    if (!fields.isOfficial) return send(req, res, 200, {quotation: saved}), true;
+    const applied = await autoWriteOfficial({store, quotations, quotation: saved, org, loadCatalog, writeSheet, loadMapping, actor: session?.username || 'admin'});
+    return send(req, res, 200, applied), true;
   }
   if (previewUnsaved && method === 'POST') {
     const body = await readJson(req);
     const fields = validateQuotationInput({...body, isOfficial: true, versionNote: body.versionNote || body.version_note || '預覽'});
     const payload = normalizePayload(body.payload, {orgName: org.name, category: fields.category});
     const catalog = await loadCatalog(org);
+    const mapping = await loadMapping();
+    catalog.mapping = mapping;
     const preview = previewApply({
       quotation: {category: fields.category, effectiveDate: fields.effectiveDate, payload},
-      org, catalog, hotelName: body.hotelName, skipUnchanged: body.skipUnchanged !== false,
+      org, catalog, hotelName: body.hotelName, skipUnchanged: body.skipUnchanged === true, mapping,
     });
     return send(req, res, 200, preview), true;
   }
@@ -102,7 +146,9 @@ export async function handleQuotations(req, res, {
       payload: body.payload ?? current.payload,
     }, org);
     const saved = await quotations.update(org.id, qid, fields, payload);
-    return send(req, res, 200, {quotation: saved}), true;
+    if (!fields.isOfficial) return send(req, res, 200, {quotation: saved}), true;
+    const applied = await autoWriteOfficial({store, quotations, quotation: saved, org, loadCatalog, writeSheet, loadMapping, actor: session?.username || 'admin'});
+    return send(req, res, 200, applied), true;
   }
   if (dupMatch && method === 'POST') {
     const body = await readJson(req);
@@ -119,6 +165,8 @@ export async function handleQuotations(req, res, {
   if (previewMatch && method === 'POST') {
     const body = await readJson(req);
     const catalog = await loadCatalog(org);
+    const mapping = await loadMapping();
+    catalog.mapping = mapping;
     const quotation = {
       ...current,
       category: body.category || current.category,
@@ -126,7 +174,7 @@ export async function handleQuotations(req, res, {
       payload: body.payload ? normalizePayload(body.payload, {orgName: org.name, category: body.category || current.category}) : current.payload,
     };
     const preview = previewApply({
-      quotation, org, catalog, hotelName: body.hotelName, skipUnchanged: body.skipUnchanged !== false,
+      quotation, org, catalog, hotelName: body.hotelName, skipUnchanged: body.skipUnchanged === true, mapping,
     });
     return send(req, res, 200, preview), true;
   }
@@ -146,14 +194,46 @@ export async function handleQuotations(req, res, {
     }
     const latest = await quotations.get(org.id, qid);
     const catalog = await loadCatalog(org);
+    const mapping = await loadMapping();
+    catalog.mapping = mapping;
     const result = await applyOfficialQuote({
       store, quotations, quotation: latest, org, catalog,
-      hotelName: body.hotelName, skipUnchanged: body.skipUnchanged !== false,
-      sheetWriter: writeSheet, actor: session?.username || 'admin',
+      hotelName: body.hotelName, skipUnchanged: body.skipUnchanged === true,
+      sheetWriter: writeSheet, actor: session?.username || 'admin', mapping,
     });
     return send(req, res, 200, result), true;
   }
   throw new AppError(404, '找不到這項功能');
+}
+
+async function autoWriteOfficial({store, quotations, quotation, org, loadCatalog, writeSheet, loadMapping, actor}) {
+  try {
+    const catalog = await loadCatalog(org);
+    const mapping = await loadMapping();
+    catalog.mapping = mapping;
+    const result = await applyOfficialQuote({
+      store, quotations, quotation, org, catalog,
+      skipUnchanged: false, sheetWriter: writeSheet, actor, mapping,
+    });
+    return {
+      quotation: result.quotation,
+      preview: result.preview,
+      summary: result.summary,
+      apply: {
+        ok: !result.summary?.sheet?.error && !result.summary?.sheet?.dryRun && !(result.preview?.ambiguous || []).length,
+        error: result.summary?.sheet?.error
+          || (result.summary?.sheet?.reason === 'no-sa' ? '尚未設定 Google 服務帳戶，價格總表沒有寫入' : '')
+          || (result.summary?.sheet?.dryRun ? '價格總表沒有寫入' : '')
+          || ((result.preview?.ambiguous || []).length ? '有品項名稱不明確，未寫入那些列' : ''),
+        appended: result.summary?.sheet?.appended || 0,
+      },
+    };
+  } catch (err) {
+    return {
+      quotation,
+      apply: {ok: false, error: err.message || '寫入價格總表失敗', appended: 0},
+    };
+  }
 }
 
 export {QuotationStore};

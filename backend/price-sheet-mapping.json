@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "notes": "Brain customer / quotation category / item → 價格總表 names used by sign-offs. Overrides in cb_price_sheet_mapping replace matching keys. Ambiguous cases are listed, never guessed.",
+  "customers": [
+    {"brain": ["旅居文旅一心館", "旅居一心館", "一心館", "文一"], "sheet": "文一"},
+    {"brain": ["旅居文旅七賢館", "旅居七賢館", "七賢館", "文七"], "sheet": "文七"},
+    {"brain": ["秝芯駁二館", "秝芯旅店駁二館", "秝芯 駁二", "秝二"], "sheet": "秝二"},
+    {"brain": ["秝芯旅店六合館", "秝芯六合館", "秝芯"], "sheet": "秝芯"},
+    {"brain": ["好地方六合館", "好六"], "sheet": "好六"},
+    {"brain": ["好地方三多館", "好地方"], "sheet": "好地方"},
+    {"brain": ["雅樂十刻"], "sheet": "雅樂十刻", "never": ["林森", "雅樂林森", "雅樂"]},
+    {"brain": ["雅樂廚苑"], "sheet": "雅樂廚苑", "never": ["林森", "雅樂"]},
+    {"brain": ["夏登"], "sheet": "夏登", "never": ["承億", "承億 夏登", "承億夏登"]},
+    {"brain": ["捷絲旅中正館", "捷絲旅 中正館", "捷絲旅中正", "捷中正"], "sheet": "捷中正"},
+    {"brain": ["捷絲旅站前館", "捷絲旅 站前館", "捷絲旅站前", "捷站前"], "sheet": "捷站前"},
+    {"brain": ["捷絲旅"], "ambiguous": ["捷中正", "捷站前"], "reason": "捷絲旅有中正館與站前館兩家，價格總表名稱不同"},
+    {"brain": ["高盧", "高廬"], "sheet": "高盧"},
+    {"brain": ["禾鰭", "禾鮨"], "sheet": "禾鰭"},
+    {"brain": ["鴨點棧裕誠"], "sheet": "鴨點棧裕誠"},
+    {"brain": ["鴨點棧明誠"], "ambiguous": ["鴨點棧裕誠", "鴨點棧明誠"], "reason": "價格總表用鴨點棧裕誠，基礎設定／客戶資料用鴨點棧明誠"},
+    {"brain": ["花季"], "sheet": "花季"},
+    {"brain": ["富野"], "sheet": "富野"},
+    {"brain": ["富野汽旅"], "sheet": "富野", "department": "汽旅 房務", "reason": "簽收單折成富野／汽旅 房務"}
+  ],
+  "departments": [
+    {
+      "hotel": "花季",
+      "department": "房務",
+      "expand": [
+        {"hotelName": "花季", "department": "A館 房務", "lookupHotel": "花季Ａ館", "lookupDepartment": "房務"},
+        {"hotelName": "花季", "department": "C館 房務", "lookupHotel": "花季Ｃ館", "lookupDepartment": "房務"}
+      ]
+    }
+  ],
+  "itemAliases": [
+    ["足布", "足巾"],
+    ["小方巾", "方巾"],
+    ["中毛", "中毛巾"],
+    ["毛巾(中毛)", "中毛巾"],
+    ["羽被", "羽毛被"],
+    ["長毛足布", "長毛足巾"]
+  ],
+  "itemExpansions": [
+    {"hotel": "富野", "department": "房務", "from": "床單", "to": ["床單大", "床單中", "床單小"]},
+    {"hotel": "富野", "department": "房務", "from": "被套", "to": ["被套大", "被套中", "被套小"]}
+  ],
+  "itemMaps": [
+    {"hotel": "富野", "department": "房務", "from": "浴巾(大毛)", "to": "浴巾"},
+    {"hotel": "富野", "department": "房務", "from": "毛巾(中毛)", "to": "中毛巾"},
+    {"hotel": "富野", "department": "房務", "from": "足布", "to": "足巾"},
+    {"hotel": "花季", "department": "A館 房務", "from": "小方巾", "to": "方巾"},
+    {"hotel": "花季", "department": "C館 房務", "from": "小方巾", "to": "方巾"},
+    {"hotel": "花季", "department": "A館 房務", "from": "足布", "to": "足巾"},
+    {"hotel": "花季", "department": "C館 房務", "from": "足布", "to": "足巾"},
+    {"hotel": "花季", "department": "A館 房務", "from": "長毛足布", "to": "長毛足巾"},
+    {"hotel": "花季", "department": "C館 房務", "from": "長毛足布", "to": "長毛足巾"},
+    {"hotel": "富野", "department": "制服", "from": "制服/西裝外套", "to": "西裝外套"},
+    {"hotel": "富野", "department": "制服", "from": "制服/襯衫", "to": "襯衫"},
+    {"hotel": "富野", "department": "制服", "from": "制服/西裝褲", "to": "西褲"},
+    {"hotel": "富野", "department": "制服", "from": "廚師衣", "to": "廚衣"},
+    {"hotel": "富野", "department": "制服", "from": "廚師褲", "to": "廚褲"},
+    {"hotel": "富野", "department": "制服", "from": "廚師帽", "to": "廚帽"},
+    {"hotel": "富野", "department": "制服", "from": "工作夾克", "to": "夾克"},
+    {"hotel": "富野", "department": "制服", "from": "工作服", "to": "工作衣"},
+    {"hotel": "富野", "department": "制服", "from": "洋裝(水洗)", "to": "洋裝"}
+  ],
+  "ambiguousItems": [
+    {"from": "浴袍/衣/褲", "reason": "價格總表花季Ａ館／Ｃ館分成浴袍、浴衣、浴褲，無法從單一報價拆價"},
+    {"from": "棉被/羽毛被", "reason": "報價把棉被與羽毛被寫在同一品項，價格總表沒有對應的單一品名"},
+    {"from": "制服/連身裙", "reason": "價格總表沒有連身裙這個品名"},
+    {"from": "男女西裝", "reason": "花季制服價格總表同時有西裝外套與外套，無法判斷報價男女西裝要寫哪一個"},
+    {"from": "運動衣、polo衫", "reason": "花季制服價格總表品名是 POLO衫，報價寫運動衣、polo衫"},
+    {"from": "廚圍裙", "reason": "花季制服價格總表品名是圍裙"},
+    {"from": "男女西褲", "reason": "花季制服價格總表品名是西褲"},
+    {"from": "房務褲裙", "reason": "花季制服價格總表沒有房務褲裙"},
+    {"from": "330大檯布", "reason": "花季餐廳價格總表基準列是檯布，報價寫尺寸檯布"},
+    {"from": "290中檯布", "reason": "花季餐廳價格總表基準列是檯布，報價寫尺寸檯布"},
+    {"from": "240檯布", "reason": "花季餐廳價格總表基準列是檯布，報價寫尺寸檯布"}
+  ]
+}

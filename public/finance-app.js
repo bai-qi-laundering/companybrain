@@ -18,7 +18,7 @@
   .fin-progress{margin:12px 0;display:grid;gap:6px}.fin-progress div{background:#fff;border:1px solid var(--line);border-radius:6px;padding:8px 12px;font-size:14px}
   .fin-card{background:#fff;border:1px solid var(--line);border-radius:6px;padding:12px 14px;margin:10px 0;display:flex;gap:12px;align-items:flex-start;justify-content:space-between}
   .fin-card h3{font-size:15px;margin-bottom:4px}.fin-q{background:#fff6e0;border-left:3px solid var(--ochre);padding:6px 10px;margin:4px 0;font-size:13px;border-radius:3px}
-  .fin-btn{border:1px solid var(--line);border-radius:5px;padding:7px 12px;background:#fff;white-space:nowrap}.fin-btn.pri{background:var(--green);color:#fff;border-color:var(--green)}.fin-btn.warn{color:#a33}
+  .fin-btn{border:1px solid var(--line);border-radius:5px;padding:7px 12px;background:#fff;white-space:nowrap;min-height:44px}.fin-btn.pri{background:var(--green);color:#fff;border-color:var(--green)}.fin-btn.warn{color:#a33}
   .fin-table{width:100%;border-collapse:collapse;background:#fff;font-size:13px}.fin-table th,.fin-table td{border:1px solid var(--line);padding:5px 7px;text-align:right;white-space:nowrap}
   .fin-table th:first-child,.fin-table td:first-child{text-align:left;position:sticky;left:0;background:#fff}.fin-table tr.sum td{font-weight:700;background:var(--soft)}.fin-table tr.profit td{font-weight:700}
   .fin-table tr.sub td:first-child{padding-left:22px}
@@ -98,9 +98,16 @@
       </tbody></table></div>${(r.warnings || []).map((w) => `<p class="fin-muted">注意：${esc(w)}</p>`).join('')}`;
   }
   let xlPath = '115年支出明細/月份_自動損益表.xlsx', xlUntil = '', xlPreview = null;
+  let priceSync = null, priceMappingText = '';
 
   async function paintSettings(root, body) {
     const st = await api('/api/finance/settings');
+    if (!priceMappingText) {
+      try {
+        const mapped = await api('/api/quotations/price-sheet-mapping');
+        priceMappingText = JSON.stringify(mapped.override || mapped.defaults, null, 2);
+      } catch { priceMappingText = '{}'; }
+    }
     let rows = st.companies.map((c) => ({name: c.name, taxId: c.taxId, aliases: (c.aliases || []).join(', ')}));
     const draw = () => {
       body.innerHTML = `<h2 style="font-size:17px;margin:0 0 6px">集團公司</h2>
@@ -115,7 +122,15 @@
       <p class="fin-muted">只讀取 NAS 上的原檔，不會修改。只匯入已結帳（收入不是 0）的過去月份；匯入的月份以 Excel 為準，系統的對帳單、薪資、文件不再重複計入。可以重複匯入，會覆蓋上次匯入的同月份。</p>
       <form id="fin-xl" class="fin-row"><input name="path" value="${esc(xlPath)}" style="width:340px" placeholder="NAS 路徑"><input name="until" value="${esc(xlUntil)}" placeholder="最後月份（選填，YYYY-MM）" style="width:190px">
         <button class="fin-btn" data-mode="preview">預覽</button><button type="button" class="fin-btn pri" id="fin-xl-go" ${xlPreview?.importMonths?.length ? '' : 'disabled'}>確認匯入</button></form>
-      <div id="fin-xl-out">${xlPreview ? xlTable(xlPreview) : ''}</div>`;
+      <div id="fin-xl-out">${xlPreview ? xlTable(xlPreview) : ''}</div>
+      <h2 style="font-size:17px;margin:20px 0 6px">價格總表同步</h2>
+      <p class="fin-muted">把現行與已排程正式報價對到簽收單使用的價格總表名稱後追加寫入。預設只預覽，不會改舊列。價格相同或總表空白也會列出。</p>
+      <div class="fin-row"><button type="button" class="fin-btn" id="fin-price-dry">預覽全部正式報價</button><button type="button" class="fin-btn pri" id="fin-price-apply" ${priceSync?.appendCount ? '' : 'disabled'}>確認寫入</button></div>
+      <pre id="fin-price-out" class="fin-muted" style="white-space:pre-wrap;background:#fff;border:1px solid var(--line);border-radius:6px;padding:10px;max-height:50vh;overflow:auto">${esc(priceSync?.report || '')}</pre>
+      <h2 style="font-size:17px;margin:20px 0 6px">價格總表名稱對照</h2>
+      <p class="fin-muted">可覆寫預設對照。存成 JSON。名稱不明確的項目會列出來，不會猜。</p>
+      <textarea id="fin-price-map" rows="10" style="width:100%;min-height:160px;font:13px/1.45 ui-monospace,monospace">${esc(priceMappingText)}</textarea>
+      <div class="fin-row"><button type="button" class="fin-btn" id="fin-price-map-save">儲存對照覆寫</button></div>`;
       $$('#fin-co input', body).forEach((inp) => inp.oninput = () => { rows[Number(inp.dataset.i)][inp.dataset.k] = inp.value; });
       const xlForm = $('#fin-xl', body);
       const xlRun = async (dryRun) => {
@@ -130,6 +145,32 @@
       $('#fin-xl-go', body).onclick = () => { if (confirm(`匯入 ${xlPreview.importMonths.join('、')}？這些月份會以 Excel 為準。`)) xlRun(false); };
       $('#fin-co-add', body).onclick = () => { rows.push({name: '', taxId: '', aliases: ''}); draw(); };
       $$('[data-rm]', body).forEach((btn) => btn.onclick = () => { rows.splice(Number(btn.dataset.rm), 1); draw(); });
+      const priceOut = $('#fin-price-out', body);
+      $('#fin-price-dry', body).onclick = async () => {
+        try {
+          priceSync = await api('/api/quotations/price-sheet-sync', 'POST', {});
+          ctx.notify?.(`預覽完成，將新增 ${priceSync.appendCount} 列`);
+          draw();
+        } catch (err) { ctx.notify?.(err.message); }
+      };
+      $('#fin-price-apply', body).onclick = async () => {
+        if (!priceSync || !confirm(`追加 ${priceSync.appendCount} 列到價格總表？舊列不會修改。`)) return;
+        try {
+          priceSync = await api('/api/quotations/price-sheet-sync', 'POST', {apply: true, confirm: true});
+          ctx.notify?.(priceSync.error || priceSync.sheet?.error || priceSync.sheet?.reason === 'no-sa' ? '寫入失敗：' + (priceSync.error || priceSync.sheet?.error || '尚未設定 Google 服務帳戶') : `已追加 ${priceSync.sheet?.appended || 0} 列`);
+          draw();
+        } catch (err) { ctx.notify?.(err.message); }
+      };
+      $('#fin-price-map-save', body).onclick = async () => {
+        try {
+          const mapping = JSON.parse($('#fin-price-map', body).value);
+          const saved = await api('/api/quotations/price-sheet-mapping', 'PUT', {mapping});
+          priceMappingText = JSON.stringify(saved.override || mapping, null, 2);
+          ctx.notify?.('已儲存對照覆寫');
+          draw();
+        } catch (err) { ctx.notify?.(err.message || '對照 JSON 不正確'); }
+      };
+      if (priceOut && priceSync?.report) priceOut.textContent = priceSync.report;
       $('#fin-co', body).onsubmit = async (e) => {
         e.preventDefault();
         try {

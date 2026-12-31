@@ -5,6 +5,7 @@ WORKDIR /app
 COPY backend/package*.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY backend/*.mjs ./
+COPY backend/price-sheet-mapping.json ./price-sheet-mapping.json
 COPY backend/hr-excel ./hr-excel
 COPY backend/finance-excel ./finance-excel
 COPY scripts/migrate-hr.mjs ./migrate-hr.mjs
@@ -12,6 +13,7 @@ COPY scripts/hr-batch-ocr.mjs ./hr-batch-ocr.mjs
 COPY scripts/purge-recruitment.mjs ./purge-recruitment.mjs
 COPY scripts/finance-excel-receipts.mjs ./finance-excel-receipts.mjs
 COPY scripts/import-quotations.mjs ./import-quotations.mjs
+COPY scripts/sync-price-sheet.mjs ./sync-price-sheet.mjs
 COPY index.html ./public/index.html
 COPY public ./public
 USER node
