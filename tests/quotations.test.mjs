@@ -1135,6 +1135,44 @@ test('production container layout embeds quotation logo and QR in Excel', async 
   }
 });
 
+test('marking 正式報價 auto-writes mapped rows and bulk dry-run does not write', async () => {
+  const ctx = await start();
+  try {
+    const created = await ctx.api('/api/organizations/hotel1/quotations', 'POST', {
+      category: '房務', title: '房務', versionNote: '自動寫入', effectiveDate: '2026-06-01', isOfficial: true,
+      payload: payload([{name: '浴巾', unit: '件', price: 9.5}]),
+    });
+    assert.equal(created.status, 200, await created.clone().text());
+    const body = await created.json();
+    assert.equal(body.quotation.isOfficial, true);
+    assert.ok(body.quotation.appliedAt);
+    assert.equal(body.apply.ok, true);
+    assert.equal(ctx.appended.length, 1);
+    assert.deepEqual(ctx.appended[0], ['洲際', '房務', '浴巾', 9.5, '2026-06-01']);
+    const preview = await ctx.api('/api/organizations/hotel1/quotations/' + body.quotation.id + '/preview-apply', 'POST', {});
+    assert.equal(preview.status, 200);
+    const diff = await preview.json();
+    assert.equal(diff.items[0].sheetHotelName, '洲際');
+    assert.equal(diff.items[0].sheetItemName, '浴巾');
+    const dry = await ctx.api('/api/quotations/price-sheet-sync', 'POST', {});
+    assert.equal(dry.status, 200, await dry.clone().text());
+    const report = await dry.json();
+    assert.equal(report.dryRun, true);
+    assert.match(report.report, /洲際/);
+    const before = ctx.appended.length;
+    const denied = await ctx.api('/api/quotations/price-sheet-sync', 'POST', {apply: true});
+    assert.equal(denied.status, 400);
+    assert.equal(ctx.appended.length, before);
+    const mapping = await ctx.api('/api/quotations/price-sheet-mapping');
+    assert.equal(mapping.status, 200);
+    const mapped = await mapping.json();
+    assert.equal(mapped.defaults.customers.some((row) => row.sheet === '文一'), true);
+  } finally {
+    ctx.server.close();
+    await ctx.db.close();
+  }
+});
+
 test('save and duplicate always prompt for 版本備註 and cancel aborts cleanly', async () => {
   const {src} = loadQuotationApp();
   assert.match(src, /promptVersionNote: true/);
@@ -1146,7 +1184,9 @@ test('save and duplicate always prompt for 版本備註 and cancel aborts cleanl
   assert.match(src, /if \(err\.cancelled\) return/);
   assert.match(src, /（複製）/);
   assert.doesNotMatch(src, /prompt\('請填寫版本說明'\)/);
-  assert.match(src, /saveDraft\(root, \{effectiveDate: data\.effectiveDate, isOfficial: false\}\)/);
+  assert.match(src, /saveDraft\(root, \{effectiveDate: data\.effectiveDate, isOfficial: true\}\)/);
+  assert.match(src, /查看寫入差異/);
+  assert.match(src, /對到的價格總表名稱/);
   assert.doesNotMatch(src, /data-official[\s\S]{0,400}promptVersionNote: true/);
 
   const ctx = await start();

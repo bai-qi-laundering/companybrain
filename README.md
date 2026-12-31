@@ -4,7 +4,8 @@
 
 已包含可在 Synology NAS 安裝的第一版後端：PostgreSQL、單一管理帳號登入、跨裝置同步、Gemini 文字整理、對象與價格編輯、資料匯入／匯出及備份脚本。
 
-**完整操作步驟：[NAS_SETUP.md](docs/NAS_SETUP.md)**
+**完整操作步驟：[NAS_SETUP.md](docs/NAS_SETUP.md)**  
+報價寫入價格總表：[QUOTATIONS.md](docs/QUOTATIONS.md)
 
 `index.html` 單獨放在 GitHub Pages 或預覽網址時，是本機儲存體驗版。NAS 模式由後端一起提供同一頁面與 API，登入後使用 NAS 資料；正式使用請開 NAS 網址。
 

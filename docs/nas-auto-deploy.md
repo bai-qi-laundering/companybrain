@@ -65,6 +65,11 @@ public repository.
 - The updater itself is **not self-updating**. Replace it intentionally after
   reviewing changes to its logic. When its file list changed, the next run
   redeploys the current commit once so newly listed files are copied.
+- Price-sheet mapping (`backend/price-sheet-mapping.mjs`, `backend/price-sheet-mapping.json`,
+  `backend/price-sheet-sync.mjs`, `scripts/sync-price-sheet.mjs`) is on the allowlist.
+  The NAS copy of this script must be replaced before a deploy that expects those
+  files in the image. Bulk dry-run inside the app container:
+  `docker exec companybrain-app-1 node sync-price-sheet.mjs`
 - Quotation Excel images `public/quotation-logo.jpg` and `public/quotation-qr.png`
   are on the allowlist. The NAS copy of this script must be replaced before a
   deploy that expects those files in the image. Excel export can also read the

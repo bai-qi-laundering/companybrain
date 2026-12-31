@@ -426,7 +426,9 @@
         <button type="button" data-import-json>匯入 JSON</button>
         <input type="file" accept=".json,application/json" data-json-file hidden>
       </div>
-      <p class="quotation-note">正式報價會先跳出寫入前差異比對，確認後才更新客戶價格與價格總表。同一客戶可同時保留房務、餐廳、制服等多份正式報價；同一部門也可依不同啟用日並存，時間到自動切換。</p>
+      <p class="quotation-note">確認正式報價後會依價格總表名稱自動寫入（只追加、不改舊列）。可再開差異比對查看對到的飯店／部門／品項。同一客戶可同時保留房務、餐廳、制服等多份正式報價；同一部門也可依不同啟用日並存，時間到自動切換。</p>
+      ${quote.appliedAt ? `<p class="quotation-note">上次寫入 ${esc(String(quote.appliedAt).replace('T', ' ').slice(0, 19))}：${esc(quote.appliedSummary?.sheet?.error || quote.appliedSummary?.sheetError || ((quote.appliedSummary?.ambiguous || []).length ? '有名稱不明確，部分未寫入' : (quote.appliedSummary?.ok === false ? '價格總表沒有寫入' : '已寫入價格總表')))}</p>` : ''}
+      <div class="quotation-actions"><button type="button" data-preview-diff ${quote.id ? '' : 'disabled'}>查看寫入差異</button></div>
     </div>`;
   }
 
@@ -576,35 +578,33 @@
     current = saved.quotation;
     dirty = false;
     await reload();
-    return current;
+    return saved;
   }
 
   function showPreview(preview, onConfirm) {
     const dlg = document.getElementById('quotation-preview-dialog');
     const rows = (preview.items || []).map((item) => `<tr>
-      <td data-label="品項">${esc(item.department)}／${esc(item.name)}</td>
-      <td class="quotation-kind-${esc(item.kind)}" data-label="比對">${esc(item.kindLabel)}${item.conflict ? '<div class="quotation-warn">生效日衝突警示</div>' : ''}</td>
-      <td data-label="目前出帳價">${item.currentPrice == null ? '尚無出帳價' : fmt(item.currentPrice) + (item.sourceLabel ? '（' + esc(item.sourceLabel) + '）' : '')}</td>
+      <td data-label="報價品項">${esc(item.department)}／${esc(item.name)}</td>
+      <td data-label="價格總表">${esc(item.sheetHotelName || '—')}／${esc(item.sheetDepartment || '—')}／${esc(item.sheetItemName || '—')}</td>
+      <td class="quotation-kind-${esc(item.kind)}" data-label="比對">${esc(item.kindLabel)}${item.conflict ? '<div class="quotation-warn">' + esc(item.conflictLabel || '生效日衝突警示') + '</div>' : ''}${item.aliasNote ? '<div class="quotation-note">' + esc(item.aliasNote) + '</div>' : ''}</td>
+      <td data-label="目前總表">${item.sheetBlank ? '空白' : (item.sheetPrice == null ? (item.currentPrice == null ? '尚無' : fmt(item.currentPrice)) : fmt(item.sheetPrice))}</td>
       <td data-label="報價">${item.newPrice == null ? '—' : fmt(item.newPrice)}</td>
       <td data-label="差額">${item.delta == null ? '—' : fmt(item.delta)}</td>
     </tr>`).join('');
-    dlg.innerHTML = `<div class="dialog-head"><h2>寫入前差異比對預覽</h2><button type="button" data-close-preview>✕</button></div>
+    const mapped = (preview.mappedHotels || [preview.matchedHotelName]).filter(Boolean).join('、') || '（尚未對到）';
+    dlg.innerHTML = `<div class="dialog-head"><h2>價格總表寫入差異</h2><button type="button" data-close-preview>✕</button></div>
       <p class="quotation-preview-lead">啟用日 <strong>${esc(preview.effectiveDate)}</strong></p>
-      <p class="quotation-preview-lead">對到的飯店名稱可調整：</p>
-      <label>價格總表飯店名稱<input id="quotation-hotel-name" value="${esc(preview.matchedHotelName)}"></label>
-      <label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input id="quotation-skip-same" type="checkbox" ${preview.skipUnchanged ? 'checked' : ''}> 略過價格相同的品項，避免價格總表重複列</label>
+      <p class="quotation-preview-lead">對到的價格總表名稱：<strong>${esc(mapped)}</strong></p>
       ${(preview.warnings || []).map((w) => `<div class="quotation-warn">${esc(w)}</div>`).join('')}
-      <div class="table-wrap"><table class="quotation-diff"><thead><tr><th>品項</th><th>比對</th><th>目前出帳價</th><th>報價</th><th>差額</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <p class="quotation-note">新增 ${preview.counts.new} · 變動 ${preview.counts.changed} · 相同 ${preview.counts.same} · 衝突 ${preview.counts.conflict}</p>
-      <div class="actions"><button type="button" data-close-preview>取消</button><button type="button" class="primary" data-confirm-apply>確認寫入</button></div>`;
+      <div class="table-wrap"><table class="quotation-diff"><thead><tr><th>報價品項</th><th>價格總表</th><th>比對</th><th>目前總表</th><th>報價</th><th>差額</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="quotation-note">新增 ${preview.counts.new} · 變動 ${preview.counts.changed} · 相同 ${preview.counts.same} · 衝突 ${preview.counts.conflict} · 不明確 ${preview.counts.ambiguous || 0} · 將寫入 ${preview.counts.append || 0}</p>
+      <div class="actions"><button type="button" data-close-preview>關閉</button>${onConfirm ? '<button type="button" class="primary" data-confirm-apply>再次寫入</button>' : ''}</div>`;
     dlg.showModal();
     dlg.querySelectorAll('[data-close-preview]').forEach((b) => b.onclick = () => dlg.close());
-    dlg.querySelector('[data-confirm-apply]').onclick = async () => {
+    const confirmBtn = dlg.querySelector('[data-confirm-apply]');
+    if (confirmBtn && onConfirm) confirmBtn.onclick = async () => {
       try {
-        await onConfirm({
-          hotelName: dlg.querySelector('#quotation-hotel-name').value.trim(),
-          skipUnchanged: dlg.querySelector('#quotation-skip-same').checked,
-        });
+        await onConfirm();
         dlg.close();
       } catch (err) { ctx.notify(err.message || '寫入失敗'); }
     };
@@ -900,24 +900,34 @@
         current = saved.quotation; dirty = false; await reload(); render(root); ctx.notify('已複製成新版本');
       } catch (err) { ctx.notify(err.message || '複製失敗'); }
     });
+    root.querySelector('[data-preview-diff]')?.addEventListener('click', async () => {
+      try {
+        const data = readForm(root);
+        if (!current.id) { ctx.notify('請先儲存報價'); return; }
+        const preview = await ctx.api('/api/organizations/' + encodeURIComponent(ctx.orgId) + '/quotations/' + encodeURIComponent(current.id) + '/preview-apply', 'POST', {
+          effectiveDate: data.effectiveDate || current.effectiveDate, payload: current.payload, category: current.category,
+        });
+        showPreview(preview, current.isOfficial ? async () => {
+          const result = await ctx.api('/api/organizations/' + encodeURIComponent(ctx.orgId) + '/quotations/' + encodeURIComponent(current.id) + '/apply', 'POST', {
+            confirm: true, effectiveDate: data.effectiveDate || current.effectiveDate, payload: current.payload, category: current.category, versionNote: current.versionNote, title: current.title,
+          });
+          current = result.quotation; dirty = false; await reload(); render(root);
+          ctx.notify(result.summary?.ok === false ? '價格總表寫入失敗：' + (result.summary.sheetError || result.summary.sheet?.error || '未知原因') : '已再次寫入價格總表');
+        } : null);
+      } catch (err) { ctx.notify(err.message || '無法產生差異預覽'); }
+    });
     root.querySelector('[data-official]')?.addEventListener('click', async () => {
       try {
         const data = readForm(root);
         if (!data.effectiveDate) { ctx.notify('正式報價必須填寫啟用日（合約有效日期）'); return; }
-        await saveDraft(root, {effectiveDate: data.effectiveDate, isOfficial: false});
-        const preview = await ctx.api('/api/organizations/' + encodeURIComponent(ctx.orgId) + '/quotations/' + encodeURIComponent(current.id) + '/preview-apply', 'POST', {
-          effectiveDate: data.effectiveDate, hotelName: ctx.orgName, skipUnchanged: true, payload: current.payload, category: current.category,
-        });
-        showPreview(preview, async ({hotelName, skipUnchanged}) => {
-          const result = await ctx.api('/api/organizations/' + encodeURIComponent(ctx.orgId) + '/quotations/' + encodeURIComponent(current.id) + '/apply', 'POST', {
-            confirm: true, hotelName, skipUnchanged, effectiveDate: data.effectiveDate, payload: current.payload, category: current.category, versionNote: current.versionNote, title: current.title,
-          });
-          current = result.quotation; dirty = false; await reload(); render(root);
-          const scheduled = data.effectiveDate > today();
-          ctx.notify(result.summary?.sheet?.error ? '客戶價格已更新，但價格總表寫入失敗：' + result.summary.sheet.error : (scheduled ? '已排程正式報價，將於 ' + data.effectiveDate + ' 生效' : '正式報價已寫入'));
-          if (ctx.onSaved) ctx.onSaved();
-        });
-      } catch (err) { if (err.cancelled) return; ctx.notify(err.message || '無法產生差異預覽'); }
+        const saved = await saveDraft(root, {effectiveDate: data.effectiveDate, isOfficial: true});
+        dirty = false; await reload(); render(root);
+        const apply = saved.apply || {};
+        const scheduled = data.effectiveDate > today();
+        if (apply.ok === false) ctx.notify('正式報價已儲存，但價格總表寫入失敗：' + (apply.error || '未知原因'));
+        else ctx.notify(scheduled ? '已排程正式報價，並寫入價格總表，將於 ' + data.effectiveDate + ' 生效' : '正式報價已寫入價格總表');
+        if (ctx.onSaved) ctx.onSaved();
+      } catch (err) { if (err.cancelled) return; ctx.notify(err.message || '無法確認正式報價'); }
     });
     root.querySelector('[data-print]')?.addEventListener('click', () => {
       syncCurrent(root);

@@ -103,6 +103,7 @@
 .quotation-diff th{white-space:nowrap}
 .quotation-preview-lead{margin:8px 0}
 .quotation-preview-dialog .actions button{min-height:44px;padding:8px 14px;font-size:16px}
+.quotation-preview-dialog button{min-height:44px}
 .quotation-preview-dialog label{display:block;margin:8px 0}
 .quotation-warn{background:#fff4e7;border-left:3px solid #ad692d;padding:8px 10px;margin:8px 0;font-size:13px}
 .quotation-kind-new{color:#1f4e6b}

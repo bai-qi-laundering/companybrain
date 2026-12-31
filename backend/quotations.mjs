@@ -1,8 +1,11 @@
 import {randomUUID} from 'node:crypto';
 import {
   billingHotelLabel, catalogPrice, firestoreConflictRules, formatPriceSheetAppendRow,
-  matchBillingHotelName, normalizePriceDate, parsePriceCell, sourceLabel,
+  normalizePriceDate, parsePriceCell, sourceLabel,
 } from './billing-prices.mjs';
+import {
+  existingDatedRow, loadDefaultMapping, resolveQuoteTargets, sheetCellValue,
+} from './price-sheet-mapping.mjs';
 
 export const QUOTATION_CATEGORIES = ['房務', '餐廳', '制服', '客衣', '其他'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -354,6 +357,11 @@ export class QuotationStore {
       'SELECT * FROM cb_quotations WHERE org_id=$1 ORDER BY created_at DESC, id DESC', [orgId]);
     return rows.map(rowToQuote);
   }
+  async listAll() {
+    await this.ensure();
+    const {rows} = await this.pool.query('SELECT * FROM cb_quotations ORDER BY org_id, category, effective_date, id');
+    return rows.map(rowToQuote);
+  }
   async get(orgId, id) {
     await this.ensure();
     const {rows} = await this.pool.query('SELECT * FROM cb_quotations WHERE org_id=$1 AND id=$2', [orgId, id]);
@@ -426,73 +434,153 @@ export class QuotationStore {
   }
 }
 
-export function previewApply({quotation, org, catalog, hotelName, skipUnchanged = true}) {
+export function quotationEffectiveDate(quotation) {
+  const official = normalizePriceDate(quotation?.effectiveDate);
+  if (official) return {date: official, fallback: ''};
+  const quoteDate = normalizePriceDate(quotation?.payload?.header?.quoteDate);
+  if (quoteDate) return {date: quoteDate, fallback: '報價沒有啟用日，改用報價日期'};
+  return {date: '2000-01-01', fallback: '報價沒有啟用日也沒有報價日期，改用 2000-01-01，讓這筆價格涵蓋既有簽收單'};
+}
+
+export function previewApply({quotation, org, catalog, hotelName, skipUnchanged = false, mapping} = {}) {
   const payload = quotation.payload || {};
   const calcMode = payload.header?.calcMode || 'up';
-  const effectiveDate = normalizePriceDate(quotation.effectiveDate);
+  const dated = quotationEffectiveDate(quotation);
+  const effectiveDate = dated.date;
   if (!effectiveDate) fail('正式報價必須填寫啟用日（合約有效日期）');
-  const matchedHotel = text(hotelName, 80) || matchBillingHotelName(org, catalog.hotelNames);
-  const items = flattenItems(payload);
-  const diffs = items.map((item) => {
-    const department = item.department || quotation.category;
-    const hotelLabel = billingHotelLabel(matchedHotel, department);
+  const resolvedMap = mapping || catalog?.mapping || loadDefaultMapping();
+  const mapped = resolveQuoteTargets({
+    org, quotation: {...quotation, payload: {...payload, sections: (payload.sections || []).map((section) => ({
+      ...section,
+      items: (section.items || []).map((item) => ({
+        ...item,
+        price: quotedPrice(item, calcMode, payload.header || {}),
+      })),
+    }))}}, mapping: resolvedMap, catalog, hotelName,
+  });
+  const itemsByKey = new Map(flattenItems(payload).map((item) => [`${item.department || quotation.category}\t${item.name}`, item]));
+  const diffs = [];
+  for (const target of mapped.targets) {
+    const item = itemsByKey.get(`${target.quoteDepartment}\t${target.quoteItemName}`) || {name: target.quoteItemName, department: target.quoteDepartment};
+    const hotelLabel = billingHotelLabel(target.hotelName, target.department);
     const newPrice = quotedPrice(item, calcMode, payload.header || {});
+    const sheetCell = sheetCellValue(catalog.sheetRows || [], {
+      hotelName: target.hotelName,
+      department: target.department,
+      itemName: target.itemName,
+      date: effectiveDate,
+      lookupHotel: target.lookupHotel,
+      lookupDepartment: target.lookupDepartment,
+    });
     const resolved = catalogPrice({
       hotel: hotelLabel,
-      item: item.name,
+      item: target.itemName,
       date: effectiveDate,
       rules: catalog.rules,
       customPrices: catalog.customPrices,
       sheetPrices: catalog.sheetPrices,
     });
-    const conflicts = firestoreConflictRules(catalog.rules, hotelLabel, item.name, effectiveDate);
+    const conflicts = firestoreConflictRules(catalog.rules, hotelLabel, target.itemName, effectiveDate);
+    const already = existingDatedRow(catalog.sheetRows || [], {
+      hotelName: target.hotelName, department: target.department, itemName: target.itemName, date: effectiveDate, price: newPrice,
+    });
+    const sheetBlank = Boolean((catalog.sheetRows || []).length) && (!sheetCell.found || sheetCell.blank || sheetCell.price === null);
     let kind = 'new';
-    if (resolved.price !== null && newPrice !== null && resolved.price === newPrice) kind = 'same';
+    if (sheetBlank) kind = sheetCell.found ? 'blank' : 'new';
+    else if (sheetCell.price !== null && newPrice !== null && sheetCell.price === newPrice) kind = 'same';
+    else if (sheetCell.price !== null) kind = 'changed';
+    else if (resolved.price !== null && newPrice !== null && resolved.price === newPrice) kind = 'same';
     else if (resolved.price !== null) kind = 'changed';
-    const delta = resolved.price !== null && newPrice !== null ? Math.round((newPrice - resolved.price) * 1000) / 1000 : null;
-    return {
-      name: item.name,
-      department,
+    const currentPrice = sheetCell.price !== null ? sheetCell.price : resolved.price;
+    const delta = currentPrice !== null && newPrice !== null ? Math.round((newPrice - currentPrice) * 1000) / 1000 : null;
+    const skipSame = skipUnchanged && kind === 'same' && !sheetBlank;
+    const skipDup = already.same && !already.conflict;
+    diffs.push({
+      name: target.quoteItemName,
+      department: target.quoteDepartment,
+      sheetHotelName: target.hotelName,
+      sheetDepartment: target.department,
+      sheetItemName: target.itemName,
       spec: item.spec,
       unit: item.unit,
       note: item.note,
       newPrice,
-      currentPrice: resolved.price,
+      currentPrice,
+      sheetPrice: sheetCell.price,
+      sheetBlank,
+      sheetFound: sheetCell.found,
       source: resolved.source,
       sourceLabel: sourceLabel(resolved.source),
       kind,
-      kindLabel: kind === 'new' ? '新增品項' : kind === 'changed' ? '價格變動' : '價格相同',
+      kindLabel: kind === 'new' ? '新增品項' : kind === 'blank' ? '總表空白，將補上' : kind === 'changed' ? '價格變動' : '價格相同',
       delta,
-      skip: skipUnchanged && kind === 'same',
-      conflict: conflicts.length > 0,
-      conflictLabel: conflicts.length ? '生效日衝突警示' : '',
+      skip: skipSame || skipDup || already.conflict || newPrice === null,
+      alreadyPresent: skipDup,
+      dateConflict: already.conflict,
+      conflict: conflicts.length > 0 || already.conflict,
+      conflictLabel: already.conflict ? '同日不同價，不寫入' : conflicts.length ? '生效日衝突警示' : '',
       conflicts: conflicts.map((rule) => ({start: rule.start, price: rule.price, key: rule.key})),
       hotelLabel,
-    };
-  });
+      aliasNote: target.aliasNote || '',
+    });
+  }
+  for (const row of mapped.ambiguous) {
+    diffs.push({
+      name: row.name,
+      department: row.department || quotation.category,
+      sheetHotelName: row.hotelName || mapped.customer.sheetHotelName || '',
+      sheetDepartment: row.sheetDepartment || '',
+      sheetItemName: '',
+      newPrice: null,
+      currentPrice: null,
+      sheetPrice: null,
+      sheetBlank: true,
+      kind: 'ambiguous',
+      kindLabel: '名稱不明確，不寫入',
+      delta: null,
+      skip: true,
+      conflict: false,
+      conflictLabel: '',
+      conflicts: [],
+      hotelLabel: '',
+      aliasNote: row.reason,
+      ambiguous: true,
+    });
+  }
+  const matchedHotel = mapped.customer.sheetHotelName || '';
   return {
     orgId: org.id,
     orgName: org.name,
     matchedHotelName: matchedHotel,
+    mappedHotels: [...new Set(diffs.map((d) => d.sheetHotelName).filter(Boolean))],
     hotelNameChoices: catalog.hotelNames,
     category: quotation.category,
     effectiveDate,
+    dateFallback: dated.fallback,
     skipUnchanged,
+    mappingStatus: mapped.customer.status,
+    mappingReason: mapped.customer.reason || '',
+    ambiguous: mapped.ambiguous,
     items: diffs,
     counts: {
-      new: diffs.filter((d) => d.kind === 'new').length,
+      new: diffs.filter((d) => d.kind === 'new' || d.kind === 'blank').length,
       changed: diffs.filter((d) => d.kind === 'changed').length,
       same: diffs.filter((d) => d.kind === 'same').length,
       conflict: diffs.filter((d) => d.conflict).length,
+      ambiguous: diffs.filter((d) => d.ambiguous).length,
+      append: diffs.filter((d) => !d.skip && d.newPrice !== null).length,
     },
     warnings: [
       ...(catalog.warnings || []),
-      ...diffs.filter((d) => d.conflict).map((d) => `${d.department}／${d.name}：Firestore finance_effective_prices 已有 ${d.conflicts.map((c) => c.start).join('、')} 的規則，同日或之後會蓋過價格總表`),
+      ...(dated.fallback ? [dated.fallback] : []),
+      ...(mapped.customer.reason ? [mapped.customer.reason] : []),
+      ...mapped.ambiguous.map((row) => row.reason),
+      ...diffs.filter((d) => d.conflict).map((d) => `${d.sheetHotelName}／${d.sheetDepartment}／${d.sheetItemName || d.name}：${d.conflictLabel}`),
     ],
-    sheetRows: diffs.filter((d) => !d.skip && d.newPrice !== null).map((d) => formatPriceSheetAppendRow({
-      hotelName: matchedHotel,
-      department: d.department,
-      itemName: d.name,
+    sheetRows: diffs.filter((d) => !d.skip && d.newPrice !== null && d.sheetHotelName && d.sheetItemName).map((d) => formatPriceSheetAppendRow({
+      hotelName: d.sheetHotelName,
+      department: d.sheetDepartment,
+      itemName: d.sheetItemName,
       price: d.newPrice,
       effectiveDate,
     })),
@@ -500,11 +588,11 @@ export function previewApply({quotation, org, catalog, hotelName, skipUnchanged 
 }
 
 export async function applyOfficialQuote({
-  store, quotations, quotation, org, catalog, hotelName, skipUnchanged = true, sheetWriter, actor,
+  store, quotations, quotation, org, catalog, hotelName, skipUnchanged = false, sheetWriter, actor, mapping,
 }) {
   const official = quotation.isOfficial ? quotation : await quotations.markOfficial(org.id, quotation.id);
   if (!official) fail('找不到這份報價', 404);
-  const preview = previewApply({quotation: official, org, catalog, hotelName, skipUnchanged});
+  const preview = previewApply({quotation: official, org, catalog, hotelName, skipUnchanged, mapping});
   const items = flattenItems(official.payload).map((item) => ({
     ...item,
     price: quotedPrice(item, official.payload?.header?.calcMode, official.payload?.header || {}),
@@ -532,6 +620,11 @@ export async function applyOfficialQuote({
     sheet,
     previewCounts: preview.counts,
     warnings: preview.warnings,
+    mappedHotels: preview.mappedHotels,
+    ambiguous: preview.ambiguous,
+    appendedRows: preview.sheetRows,
+    ok: !sheet.error && !sheet.dryRun && !(preview.ambiguous || []).length,
+    sheetError: sheet.error || (sheet.reason === 'no-sa' ? '尚未設定 Google 服務帳戶，價格總表沒有寫入' : (sheet.dryRun ? '價格總表沒有寫入' : '')),
   };
   const applied = await quotations.markApplied(org.id, official.id, summary);
   return {quotation: applied, preview, org: nextOrg, revision: saved.revision, summary};
@@ -581,7 +674,7 @@ export async function importQuotations({
     };
     let preview = null;
     if (row.fields.effectiveDate) {
-      preview = previewApply({quotation: draft, org, catalog, hotelName: row.hotelName, skipUnchanged: true});
+      preview = previewApply({quotation: draft, org, catalog, hotelName: row.hotelName, skipUnchanged: false, mapping: catalog.mapping});
     }
     if (!apply) {
       report.push({orgId: org.id, orgName: org.name, category: row.fields.category, dryRun: true, preview});
@@ -591,7 +684,7 @@ export async function importQuotations({
     let applied = null;
     if (writeBack && row.fields.isOfficial) {
       applied = await applyOfficialQuote({
-        store, quotations, quotation: saved, org, catalog, hotelName: row.hotelName, skipUnchanged: true, sheetWriter, actor,
+        store, quotations, quotation: saved, org, catalog, hotelName: row.hotelName, skipUnchanged: false, sheetWriter, actor, mapping: catalog.mapping,
       });
     }
     report.push({orgId: org.id, quotationId: saved.id, category: saved.category, preview, applied: applied?.summary || null});
